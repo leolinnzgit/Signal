@@ -3,6 +3,8 @@ export type RecognizedEntity = {
   category: string;
   subcategory?: string | null;
   confidenceScore: number;
+  wikipediaUrl?: string | null;
+  canonicalName?: string | null;
 };
 
 export type ArticleEntitiesResponse = {

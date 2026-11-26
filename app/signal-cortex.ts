@@ -29,8 +29,20 @@ export interface CortexPublicNewsHit {
   excerpt: string;
 }
 
+export interface CortexSavedBookmarkHit {
+  id: string;
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string;
+  bookmarkedAt?: string | null;
+  excerpt: string;
+  topics: string[];
+}
+
 export interface CortexSearchResponse {
   publicNews?: CortexPublicNewsHit[];
+  savedBookmarks?: CortexSavedBookmarkHit[];
   query: string;
   synthesizedAnswer: string;
   confidence: number;

@@ -25,7 +25,8 @@ public sealed class AuthController(
     IAccountEmailSender emailSender,
     IAntiforgery antiforgery,
     IConfiguration configuration,
-    ILogger<AuthController> logger) : ControllerBase
+    ILogger<AuthController> logger,
+    AzureContentSafetyService? moderation = null) : ControllerBase
 {
     private const string GoogleProvider = "Google";
     private const string GoogleLinkUserIdKey = "Signal.GoogleLinkUserId";
@@ -348,6 +349,13 @@ public sealed class AuthController(
         var imageBytes = stream.ToArray();
         if (!ProfilePhotoValidator.IsValidJpeg(imageBytes))
             return BadRequest(new { error = "The profile photo must be a 512 by 512 JPEG created by Signal." });
+
+        if (moderation is { Enabled: true })
+        {
+            var moderationResult = await moderation.AnalyzeImageAsync(imageBytes, cancellationToken);
+            if (!moderationResult.Allowed)
+                return BadRequest(new { error = moderationResult.Reason });
+        }
 
         var storedPhoto = await database.UserProfilePhotos
             .SingleOrDefaultAsync(item => item.UserId == userId, cancellationToken);

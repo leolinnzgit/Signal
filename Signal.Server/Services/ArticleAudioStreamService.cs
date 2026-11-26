@@ -109,7 +109,8 @@ public sealed class ArticleAudioStreamService
         XNamespace ns = "http://www.w3.org/2001/10/synthesis";
         return new XElement(ns + "speak", new XAttribute("version", "1.0"), new XAttribute(XNamespace.Xml + "lang", "en-US"),
             clips.Select((clip, index) => new XElement(ns + "voice", new XAttribute("name", clip.Voice),
-                new XElement(ns + "bookmark", new XAttribute("mark", $"clip-{index}-start")), new XText(clip.Text),
+                new XElement(ns + "bookmark", new XAttribute("mark", $"clip-{index}-start")),
+                SpeechPronunciationLexicon.BuildVoiceContent(ns, clip.Text, clip.Voice.StartsWith("zh-", StringComparison.OrdinalIgnoreCase)),
                 new XElement(ns + "break", new XAttribute("time", "650ms"))))).ToString(SaveOptions.DisableFormatting);
     }
 

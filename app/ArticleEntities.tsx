@@ -125,6 +125,19 @@ export default function ArticleEntities({
                   )}
                   <span className="entity-follow-state" aria-hidden="true">{followed ? "✓" : "+"}</span>
                 </button>
+                {entity.wikipediaUrl && /^https:\/\/([a-z0-9-]+\.)?wikipedia\.org\//i.test(entity.wikipediaUrl) && (
+                  <a
+                    className="entity-wiki-link"
+                    href={entity.wikipediaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Wikipedia: ${entity.canonicalName || entity.text}`}
+                    aria-label={`Open Wikipedia entry for ${entity.canonicalName || entity.text}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    W
+                  </a>
+                )}
                 {onFindRelatedStories && (
                   <button
                     type="button"
@@ -142,6 +155,25 @@ export default function ArticleEntities({
               </div>
             );
           })}
+        </div>
+      )}
+      {sentiment?.opinions && sentiment.opinions.length > 0 && (
+        <div className="article-opinions-strip" aria-label="Aspect-level sentiment">
+          <span className="article-opinions-label">Aspects:</span>
+          {sentiment.opinions.map((opinion, idx) => (
+            <span
+              key={`${opinion.target}-${idx}`}
+              className={`article-opinion-pill sentiment-${opinion.sentiment}`}
+              title={opinion.assessments.length > 0
+                ? `${opinion.target}: ${opinion.assessments.join(", ")}`
+                : `${opinion.target}: ${opinion.sentiment}`}
+            >
+              <strong>{opinion.target}</strong>
+              {opinion.assessments.length > 0 && (
+                <span className="opinion-assessments"> · {opinion.assessments.slice(0, 2).join(", ")}</span>
+              )}
+            </span>
+          ))}
         </div>
       )}
     </div>

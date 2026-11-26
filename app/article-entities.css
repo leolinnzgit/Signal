@@ -268,3 +268,70 @@
   color: #ea580c;
   border: 1px solid color-mix(in srgb, #ea580c 50%, transparent);
 }
+
+.entity-wiki-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.3rem 0.45rem;
+  border-left: 1px solid var(--line);
+  color: var(--text-muted);
+  font-family: Georgia, serif;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-decoration: none;
+  line-height: 1.2;
+}
+
+.entity-wiki-link:hover {
+  background: var(--paper-deep);
+  color: var(--page-text);
+}
+
+.article-opinions-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.45rem;
+  margin-top: 0.6rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--line);
+}
+
+.article-opinions-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.article-opinion-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card-background);
+  font-size: 0.73rem;
+  line-height: 1.25;
+}
+
+.article-opinion-pill.sentiment-positive {
+  border-color: var(--sage);
+  background: color-mix(in srgb, var(--sage) 14%, var(--card-background));
+}
+
+.article-opinion-pill.sentiment-negative {
+  border-color: #dc2626;
+  background: color-mix(in srgb, #dc2626 12%, var(--card-background));
+}
+
+.article-opinion-pill.sentiment-mixed {
+  border-color: #7c3aed;
+  background: color-mix(in srgb, #7c3aed 12%, var(--card-background));
+}
+
+.opinion-assessments {
+  color: var(--text-muted);
+}

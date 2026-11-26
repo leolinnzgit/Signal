@@ -350,6 +350,40 @@
   color: var(--text-muted);
 }
 
+.word-lookup-zh-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.word-lookup-speak-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.65rem;
+  height: 1.65rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper-deep);
+  color: var(--page-text);
+  font-size: 0.78rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.word-lookup-speak-btn:hover {
+  border-color: var(--red);
+  background: var(--card-background);
+}
+
+.word-lookup-speak-btn.speaking {
+  border-color: var(--red);
+  background: color-mix(in srgb, var(--red) 16%, var(--card-background));
+  transform: scale(1.06);
+}
+
 .story-link h3,
 .story-link p {
   user-select: text;

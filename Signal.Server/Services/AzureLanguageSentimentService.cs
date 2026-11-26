@@ -7,14 +7,26 @@ using Microsoft.Extensions.Options;
 
 namespace Signal.Server.Services;
 
+public sealed record MinedOpinion(
+    string Target,
+    string Sentiment,
+    double PositiveScore,
+    double NegativeScore,
+    string[] Assessments
+);
+
 public sealed record ArticleSentimentResult(
     bool Available,
     string Reason,
     string Sentiment,
     double PositiveScore,
     double NeutralScore,
-    double NegativeScore
-);
+    double NegativeScore,
+    MinedOpinion[]? Opinions = null
+)
+{
+    public MinedOpinion[] Opinions { get; init; } = Opinions ?? [];
+}
 
 public sealed class AzureLanguageSentimentService(
     IOptions<AzureLanguageOptions> options,
@@ -38,7 +50,7 @@ public sealed class AzureLanguageSentimentService(
             cleanText = cleanText[..4_000];
 
         var endpoint = options.Value.Validate();
-        var cacheKey = "azure-sentiment:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint + "\n" + cleanText)));
+        var cacheKey = "azure-sentiment-v2:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint + "\n" + cleanText)));
 
         if (cache.TryGetValue(cacheKey, out ArticleSentimentResult? ready) && ready is not null)
             return ready;
@@ -57,6 +69,7 @@ public sealed class AzureLanguageSentimentService(
                 parameters = new
                 {
                     modelVersion = "latest",
+                    opinionMining = true,
                     loggingOptOut = true
                 },
                 analysisInput = new
@@ -114,6 +127,66 @@ public sealed class AzureLanguageSentimentService(
             if (conf.TryGetProperty("negative", out var g)) neg = g.GetDouble();
         }
 
-        return new ArticleSentimentResult(true, "", sentiment, pos, neu, neg);
+        var opinionsByTarget = new Dictionary<string, (string Sentiment, double Pos, double Neg, HashSet<string> Assessments)>(StringComparer.OrdinalIgnoreCase);
+        if (first.TryGetProperty("sentences", out var sentences) && sentences.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var sentence in sentences.EnumerateArray())
+            {
+                if (!sentence.TryGetProperty("minedOpinions", out var mined) || mined.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (var item in mined.EnumerateArray())
+                {
+                    if (!item.TryGetProperty("target", out var targetObj) || targetObj.ValueKind != JsonValueKind.Object)
+                        continue;
+                    var targetText = targetObj.TryGetProperty("text", out var tt) ? tt.GetString()?.Trim() ?? "" : "";
+                    if (targetText.Length is < 2 or > 40) continue;
+                    var targetSentiment = targetObj.TryGetProperty("sentiment", out var ts) ? ts.GetString()?.ToLowerInvariant() ?? "neutral" : "neutral";
+                    double tPos = 0, tNeg = 0;
+                    if (targetObj.TryGetProperty("confidenceScores", out var tConf) && tConf.ValueKind == JsonValueKind.Object)
+                    {
+                        if (tConf.TryGetProperty("positive", out var tp)) tPos = tp.GetDouble();
+                        if (tConf.TryGetProperty("negative", out var tn)) tNeg = tn.GetDouble();
+                    }
+
+                    var assessments = new List<string>();
+                    if (item.TryGetProperty("assessments", out var assArr) && assArr.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var ass in assArr.EnumerateArray())
+                        {
+                            var assText = ass.TryGetProperty("text", out var at) ? at.GetString()?.Trim() ?? "" : "";
+                            if (assText.Length is >= 2 and <= 32)
+                                assessments.Add(assText);
+                        }
+                    }
+
+                    if (opinionsByTarget.TryGetValue(targetText, out var existing))
+                    {
+                        foreach (var a in assessments) existing.Assessments.Add(a);
+                        if (tPos + tNeg > existing.Pos + existing.Neg)
+                        {
+                            opinionsByTarget[targetText] = (targetSentiment, tPos, tNeg, existing.Assessments);
+                        }
+                    }
+                    else
+                    {
+                        var set = new HashSet<string>(assessments, StringComparer.OrdinalIgnoreCase);
+                        opinionsByTarget[targetText] = (targetSentiment, tPos, tNeg, set);
+                    }
+                }
+            }
+        }
+
+        var opinions = opinionsByTarget
+            .Select(kvp => new MinedOpinion(
+                kvp.Key,
+                kvp.Value.Sentiment,
+                Math.Round(kvp.Value.Pos, 3),
+                Math.Round(kvp.Value.Neg, 3),
+                kvp.Value.Assessments.Take(3).ToArray()))
+            .OrderByDescending(o => Math.Max(o.PositiveScore, o.NegativeScore))
+            .Take(6)
+            .ToArray();
+
+        return new ArticleSentimentResult(true, "", sentiment, pos, neu, neg, opinions);
     }
 }

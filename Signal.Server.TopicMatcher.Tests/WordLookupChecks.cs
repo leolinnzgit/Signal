@@ -215,6 +215,13 @@ internal static class WordLookupChecks
 
         var badWord = await controller.Lookup(new WordLookupController.WordLookupRequest("12345", "english"), CancellationToken.None);
         Assert(badWord is BadRequestObjectResult, "Controller accepted invalid word.");
+
+        var badPronounce = await controller.Pronounce(new WordLookupController.WordPronounceRequest("12345", "en"), CancellationToken.None);
+        Assert(badPronounce is BadRequestObjectResult, "Pronounce controller accepted invalid word.");
+
+        var unconfiguredPronounce = await controller.Pronounce(new WordLookupController.WordPronounceRequest("resilience", "en"), CancellationToken.None);
+        Assert(unconfiguredPronounce is ObjectResult obj && obj.StatusCode == StatusCodes.Status503ServiceUnavailable,
+            "Pronounce controller should return 503 when speech renderer is unavailable.");
     }
 
     private sealed class RoutingClientFactory(IReadOnlyDictionary<string, HttpClient> map) : IHttpClientFactory

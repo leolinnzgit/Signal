@@ -71,7 +71,8 @@ public sealed class SignalBotService(
     NewsService newsService,
     ArticleReaderService articleReader,
     MarketDataService marketData,
-    ILogger<SignalBotService> logger)
+    ILogger<SignalBotService> logger,
+    AzureContentSafetyService? contentSafety = null)
 {
     private const int MaxClientArticles = 80;
     private const int MaxDbArticles = 150;
@@ -186,6 +187,23 @@ public sealed class SignalBotService(
             cancellationToken);
 
         var enrichedCount = await EnrichTopArticlesAsync(selected, cancellationToken);
+        if (contentSafety is { Enabled: true })
+        {
+            var docSnippets = selected
+                .Select(item => string.Join("\n", new[] { item.Title, item.Summary, item.Excerpt }.Where(s => !string.IsNullOrWhiteSpace(s))))
+                .ToArray();
+            var shield = await contentSafety.ShieldPromptAsync(effectivePrompt, docSnippets, cancellationToken);
+            if (shield.UserPromptAttack)
+            {
+                throw new ArgumentException(shield.Reason);
+            }
+            if (shield.FlaggedDocumentIndices.Length > 0)
+            {
+                var flagged = new HashSet<int>(shield.FlaggedDocumentIndices);
+                logger.LogWarning("Prompt Shields filtered {Count} untrusted article snippet(s) in Signal Bot.", flagged.Count);
+                selected = selected.Where((_, idx) => !flagged.Contains(idx)).ToList();
+            }
+        }
         var marketQuote = await TryLoadMarketQuoteAsync(rawTopic, isAllTopics, request.TickerOverride, cancellationToken);
 
         var messages = BuildPromptMessages(

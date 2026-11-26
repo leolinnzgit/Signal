@@ -109,3 +109,32 @@ test("loadArticleEntities handles CSRF failure", async () => {
     /Sign in again/
   );
 });
+
+test("loadArticleEntities preserves optional Wikipedia entity links", async () => {
+  const result = await loadArticleEntities(
+    "https://example.com/wiki-story",
+    "RBNZ update",
+    ["The Reserve Bank of New Zealand held rates."],
+    undefined,
+    async (input) => {
+      if (String(input) === "/api/auth/csrf") return { ok: true, json: async () => ({ token: "t" }) };
+      return {
+        ok: true,
+        json: async () => ({
+          available: true,
+          reason: "",
+          entities: [
+            {
+              text: "Reserve Bank of New Zealand",
+              category: "Organization",
+              confidenceScore: 0.99,
+              wikipediaUrl: "https://en.wikipedia.org/wiki/Reserve_Bank_of_New_Zealand",
+              canonicalName: "Reserve Bank of New Zealand",
+            },
+          ],
+        }),
+      };
+    },
+  );
+  assert.equal(result.entities[0].wikipediaUrl, "https://en.wikipedia.org/wiki/Reserve_Bank_of_New_Zealand");
+});

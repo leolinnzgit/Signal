@@ -231,6 +231,10 @@ builder.Services.Configure<AzureContentSafetyOptions>(builder.Configuration.GetS
 builder.Services.AddSingleton<AzureContentSafetyService>();
 builder.Services.AddHttpClient(AzureContentSafetyService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+builder.Services.Configure<AzureDocumentIntelligenceOptions>(builder.Configuration.GetSection(AzureDocumentIntelligenceOptions.SectionName));
+builder.Services.AddSingleton<AzureDocumentIntelligenceService>();
+builder.Services.AddHttpClient(AzureDocumentIntelligenceService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<WeatherLocationService>();
 builder.Services.AddHttpClient(WeatherLocationService.HttpClientName, client =>
 {
@@ -318,11 +322,13 @@ builder.Services.Configure<CortexNewsOptions>(builder.Configuration.GetSection(C
 builder.Services.AddSingleton<ICortexNewsEmbeddings, CortexNewsEmbeddings>();
 builder.Services.AddSingleton<AudioTopicThreadService>();
 builder.Services.AddSingleton<ICortexNewsSearch, CortexNewsSearch>();
+builder.Services.AddSingleton<IBookmarkSearchService, BookmarkSearchService>();
 builder.Services.AddHttpClient(CortexNewsSearch.QueryClient, client => client.Timeout = TimeSpan.FromSeconds(2))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient(CortexNewsIndexWorker.IndexClient, client => client.Timeout = TimeSpan.FromSeconds(15))
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<CortexNewsIndexWorker>();
+builder.Services.AddHostedService<BookmarkIndexWorker>();
 
 var app = builder.Build();
 

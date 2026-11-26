@@ -18,7 +18,8 @@ public sealed class SignalCortexController(
     MarketDataService? marketData = null,
     EarthquakeFeed? earthquakes = null,
     ILogger<SignalCortexController>? logger = null,
-    ICortexNewsSearch? publicNews = null) : ControllerBase
+    ICortexNewsSearch? publicNews = null,
+    IBookmarkSearchService? bookmarkSearch = null) : ControllerBase
 {
     public sealed record CortexArticleInput(
         [property: JsonPropertyName("title")] string Title,
@@ -47,7 +48,9 @@ public sealed class SignalCortexController(
         [property: JsonPropertyName("suggestedQueries")] string[] SuggestedQueries,
         [property: JsonPropertyName("executedAt")] DateTimeOffset ExecutedAt,
         [property: JsonPropertyName("publicNews"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        CortexPublicNewsHit[]? PublicNews = null);
+        CortexPublicNewsHit[]? PublicNews = null,
+        [property: JsonPropertyName("savedBookmarks"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        BookmarkSearchHit[]? SavedBookmarks = null);
 
     [HttpPost("search")]
     [IgnoreAntiforgeryToken]
@@ -74,6 +77,10 @@ public sealed class SignalCortexController(
         }
 
         var publicNewsTask = publicNews?.SearchAsync(rawQuery, cancellationToken);
+        var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var savedBookmarksTask = bookmarkSearch is null || string.IsNullOrEmpty(userId)
+            ? null
+            : bookmarkSearch.SearchAsync(userId, rawQuery, 5, cancellationToken);
         var clientArticles = request?.Articles ?? [];
         var mergedArticles = new List<CortexArticleInput>(clientArticles);
         var seenUrls = new HashSet<string>(
@@ -85,7 +92,6 @@ public sealed class SignalCortexController(
         var terms = qLower.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         // 1. Live SQLite stored article history search (strictly scoped to signed-in user)
-        var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
         if (database is not null && !string.IsNullOrEmpty(userId))
         {
             try
@@ -344,7 +350,8 @@ public sealed class SignalCortexController(
             CrossDomainHits: sortedHits,
             SuggestedQueries: suggestions.ToArray(),
             ExecutedAt: DateTimeOffset.UtcNow,
-            PublicNews: publicNewsTask is null ? null : await publicNewsTask
+            PublicNews: publicNewsTask is null ? null : await publicNewsTask,
+            SavedBookmarks: savedBookmarksTask is null ? null : await savedBookmarksTask
         ));
     }
 }

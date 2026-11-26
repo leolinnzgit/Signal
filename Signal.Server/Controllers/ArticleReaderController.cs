@@ -15,7 +15,8 @@ public sealed class ArticleReaderController(
     ArticleReaderService articleReader,
     ILogger<ArticleReaderController> logger,
     OpenCoverageService? openCoverage = null,
-    ICortexNewsSearch? cortexNews = null) : ControllerBase
+    ICortexNewsSearch? cortexNews = null,
+    IBookmarkSearchService? bookmarkSearch = null) : ControllerBase
 {
     [HttpGet("resolve")]
     public async Task<IActionResult> Resolve([FromQuery] string url, CancellationToken cancellationToken)
@@ -81,10 +82,16 @@ public sealed class ArticleReaderController(
 
         var hits = cortexNews is null ? null : await cortexNews.FindCoverageAsync(
             title, request.Summary?.Trim() ?? "", request.PublishedAt, cancellationToken);
+        var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var savedBookmarks = bookmarkSearch is null || string.IsNullOrEmpty(userId)
+            ? null
+            : await bookmarkSearch.FindRelatedBookmarksAsync(
+                userId, url, title, request.Summary?.Trim() ?? "", cancellationToken);
         var storyKey = ArticleIdentity.GetStoryUrlKey(url);
         return Ok(new
         {
             articles = hits?.Where(hit => ArticleIdentity.GetStoryUrlKey(hit.Url) != storyKey).ToArray() ?? [],
+            savedBookmarks = savedBookmarks ?? [],
         });
     }
 

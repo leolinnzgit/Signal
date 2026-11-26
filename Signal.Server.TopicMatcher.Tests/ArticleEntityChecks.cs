@@ -103,6 +103,80 @@ internal static class ArticleEntityChecks
         var sentimentResult = await disabledSentimentService.AnalyzeSentimentAsync("Sample text for sentiment.", CancellationToken.None);
         Assert(!sentimentResult.Available, "Disabled sentiment service must report unavailable.");
 
+        // Opinion mining + Entity Linking checks
+        const string opinionJson = """
+        {
+          "kind": "SentimentAnalysisResults",
+          "results": {
+            "documents": [
+              {
+                "id": "1",
+                "sentiment": "mixed",
+                "confidenceScores": { "positive": 0.45, "neutral": 0.15, "negative": 0.40 },
+                "sentences": [
+                  {
+                    "text": "Revenue surged while guidance disappointed.",
+                    "minedOpinions": [
+                      {
+                        "target": { "text": "Revenue", "sentiment": "positive", "confidenceScores": { "positive": 0.98, "negative": 0.02 } },
+                        "assessments": [{ "text": "surged" }]
+                      },
+                      {
+                        "target": { "text": "guidance", "sentiment": "negative", "confidenceScores": { "positive": 0.01, "negative": 0.99 } },
+                        "assessments": [{ "text": "disappointed" }]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """;
+        using (var opinionDoc = JsonDocument.Parse(opinionJson))
+        {
+            var mined = AzureLanguageSentimentService.Parse(opinionDoc.RootElement);
+            Assert(mined.Opinions.Length == 2, $"Expected 2 mined opinions, got {mined.Opinions.Length}.");
+            Assert(mined.Opinions.Any(o => o.Target == "Revenue" && o.Sentiment == "positive" && o.Assessments.Contains("surged")),
+                "Expected positive Revenue opinion.");
+            Assert(mined.Opinions.Any(o => o.Target == "guidance" && o.Sentiment == "negative" && o.Assessments.Contains("disappointed")),
+                "Expected negative guidance opinion.");
+        }
+
+        const string entityLinkingJson = """
+        {
+          "kind": "EntityLinkingResults",
+          "results": {
+            "documents": [
+              {
+                "id": "1",
+                "entities": [
+                  {
+                    "name": "Microsoft",
+                    "url": "https://en.wikipedia.org/wiki/Microsoft",
+                    "matches": [{ "text": "Microsoft", "confidenceScore": 0.91 }]
+                  },
+                  {
+                    "name": "EvilLink",
+                    "url": "https://phishing.example.com/Microsoft",
+                    "matches": [{ "text": "Satya Nadella", "confidenceScore": 0.99 }]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        """;
+        using (var linkDoc = JsonDocument.Parse(entityLinkingJson))
+        {
+            var linked = AzureLanguageEntityService.ParseLinkedEntities(linkDoc.RootElement);
+            Assert(linked.Length == 1 && linked[0].CanonicalName == "Microsoft", "Non-Wikipedia URLs must be rejected.");
+            var merged = AzureLanguageEntityService.MergeLinkedEntities(parsed, linked);
+            var ms = merged.Single(e => e.Text == "Microsoft");
+            Assert(ms.WikipediaUrl == "https://en.wikipedia.org/wiki/Microsoft", "Wikipedia URL should merge onto matching entity.");
+            Assert(merged.Single(e => e.Text == "Satya Nadella").WikipediaUrl is null, "Rejected link must not attach.");
+        }
+
         // Azure Language Key Phrases checks
         var sampleKeyPhrasesJson = """
         {

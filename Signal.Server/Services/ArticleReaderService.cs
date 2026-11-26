@@ -24,7 +24,8 @@ public sealed class ArticleReaderService(
     IMemoryCache cache,
     ILogger<ArticleReaderService> logger,
     IArticlePageRenderer? pageRenderer = null,
-    IServiceScopeFactory? scopeFactory = null)
+    IServiceScopeFactory? scopeFactory = null,
+    AzureDocumentIntelligenceService? documentIntelligence = null)
 {
     internal const string InsufficientTextReason = "Signal Reader could not find enough article text on this page.";
     internal const string GoogleNewsResolutionReason = "Google News did not provide the publisher link this time. Try again later, or open the original story.";
@@ -241,6 +242,23 @@ public sealed class ArticleReaderService(
                 return Unavailable("The publisher did not make this article available to Signal Reader.");
 
             var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+            var looksLikePdf = mediaType.Contains("pdf", StringComparison.OrdinalIgnoreCase)
+                || ((mediaType.Length == 0 || mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                    && currentUri.AbsolutePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase));
+            if (looksLikePdf)
+            {
+                if (documentIntelligence is null || !documentIntelligence.Enabled)
+                    return Unavailable("This link is a PDF document. Configure Azure AI Document Intelligence to read PDFs inside Signal, or open the original link.");
+
+                if (response.Content.Headers.ContentLength > AzureDocumentIntelligenceService.MaximumPdfBytes)
+                    return Unavailable("This PDF exceeds the 4 MB reader limit.");
+
+                var pdfBytes = await ReadLimitedBytesAsync(response.Content, AzureDocumentIntelligenceService.MaximumPdfBytes, cancellationToken);
+                if (!AzureDocumentIntelligenceService.IsPdfHeader(pdfBytes))
+                    return Unavailable("This link did not return a valid PDF document.");
+
+                return await documentIntelligence.ExtractPdfAsync(currentUri, pdfBytes, cancellationToken);
+            }
             if (!mediaType.Contains("html", StringComparison.OrdinalIgnoreCase))
                 return Unavailable("This link is not a readable web article.");
 
@@ -763,6 +781,14 @@ public sealed class ArticleReaderService(
         HttpContent content,
         CancellationToken cancellationToken)
     {
+        return Encoding.UTF8.GetString(await ReadLimitedBytesAsync(content, MaximumArticleBytes, cancellationToken));
+    }
+
+    internal static async Task<byte[]> ReadLimitedBytesAsync(
+        HttpContent content,
+        int maximumBytes,
+        CancellationToken cancellationToken)
+    {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken);
         using var buffer = new MemoryStream();
         var chunk = new byte[16_384];
@@ -770,11 +796,11 @@ public sealed class ArticleReaderService(
         {
             var read = await stream.ReadAsync(chunk, cancellationToken);
             if (read == 0) break;
-            if (buffer.Length + read > MaximumArticleBytes)
+            if (buffer.Length + read > maximumBytes)
                 throw new InvalidOperationException("The article exceeded the reader size limit.");
             await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken);
         }
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        return buffer.ToArray();
     }
 
     internal static async Task<Uri> ValidatePublicArticleUriAsync(

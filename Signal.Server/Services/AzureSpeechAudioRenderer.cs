@@ -201,7 +201,7 @@ public sealed class AzureSpeechAudioRenderer
         return new XElement(ns + "speak", new XAttribute("version", "1.0"), new XAttribute(XNamespace.Xml + "lang", "en-US"),
             clips.Select((clip, index) => new XElement(ns + "voice", new XAttribute("name", clip.Voice),
                 new XElement(ns + "bookmark", new XAttribute("mark", $"clip-{index}-start")),
-                new XText(clip.Text),
+                SpeechPronunciationLexicon.BuildVoiceContent(ns, clip.Text, clip.Voice.StartsWith("zh-", StringComparison.OrdinalIgnoreCase)),
                 // Azure can omit bookmarks after sentence-ending punctuation.
                 // Split at the next start marker (or PCM end) instead, retaining
                 // all speech and this short spacer in the cached clip.

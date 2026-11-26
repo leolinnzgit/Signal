@@ -168,6 +168,26 @@ export function SignalCortexModal({
             </div>
           )}
 
+          {!!response?.savedBookmarks?.length && (
+            <section aria-labelledby="cortex-saved-bookmarks">
+              <h3 id="cortex-saved-bookmarks" className="cortex-news-heading">Saved bookmark matches</h3>
+              <div className="cortex-hits-list">
+                {response.savedBookmarks.map((hit) => (
+                  <article key={hit.id} className="cortex-hit-card">
+                    <a className="cortex-hit-title cortex-news-link" href={hit.url} target="_blank" rel="noopener noreferrer">
+                      {hit.title}
+                    </a>
+                    <div className="cortex-news-meta">
+                      {hit.source && <span>{hit.source}</span>}
+                      <time dateTime={hit.publishedAt}>{publishedDate.format(new Date(hit.publishedAt))}</time>
+                    </div>
+                    {hit.excerpt && <div className="cortex-hit-snippet">{hit.excerpt}</div>}
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+
           {!!response?.publicNews?.length && (
             <section aria-labelledby="cortex-public-news">
               <h3 id="cortex-public-news" className="cortex-news-heading">Public news matches</h3>

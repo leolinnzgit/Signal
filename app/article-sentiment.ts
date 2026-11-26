@@ -1,5 +1,13 @@
 export type SentimentKind = "positive" | "neutral" | "negative" | "mixed";
 
+export type MinedOpinion = {
+  target: string;
+  sentiment: string;
+  positiveScore: number;
+  negativeScore: number;
+  assessments: string[];
+};
+
 export type ArticleSentimentResponse = {
   available: boolean;
   reason?: string;
@@ -7,6 +15,7 @@ export type ArticleSentimentResponse = {
   positiveScore: number;
   neutralScore: number;
   negativeScore: number;
+  opinions?: MinedOpinion[];
 };
 
 export type ResolvedArticleSentiment = ArticleSentimentResponse & {

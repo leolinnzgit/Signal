@@ -49,9 +49,20 @@ const HAS_LETTER_REGEX = /[\p{L}]/u;
 const MAX_CACHE_ENTRIES = 100;
 
 const lookupCache = new Map<string, WordLookupResponse>();
+const pronunciationCache = new Map<string, string>();
 
 export function clearWordLookupCache(): void {
   lookupCache.clear();
+  for (const url of pronunciationCache.values()) {
+    if (typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore invalid object URLs in non-browser tests.
+      }
+    }
+  }
+  pronunciationCache.clear();
 }
 
 /**
@@ -247,4 +258,66 @@ export async function fetchWordLookup(
   }
 
   return data;
+}
+
+export async function fetchWordPronunciationUrl(
+  text: string,
+  language: "en" | "zh",
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<string | null> {
+  const trimmed = (text || "").trim();
+  if (!trimmed) return null;
+
+  const cacheKey = `${language}::${trimmed.toLowerCase()}`;
+  const cached = pronunciationCache.get(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const csrf = await fetcher("/api/auth/csrf", {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal,
+    });
+    if (!csrf.ok) return null;
+    const { token } = (await csrf.json()) as { token?: string };
+    if (!token) return null;
+
+    const response = await fetcher("/api/word-lookup/pronounce", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      signal,
+      headers: {
+        "Content-Type": "application/json",
+        "X-XSRF-TOKEN": token,
+      },
+      body: JSON.stringify({
+        text: trimmed,
+        language: language === "zh" ? "zh-Hans" : "en-NZ",
+      }),
+    });
+    if (!response.ok) return null;
+
+    const blob = await response.blob();
+    if (!blob || blob.size === 0 || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      return null;
+    }
+
+    const objectUrl = URL.createObjectURL(blob);
+    if (pronunciationCache.size >= MAX_CACHE_ENTRIES) {
+      const oldest = pronunciationCache.keys().next().value;
+      if (oldest) {
+        const oldUrl = pronunciationCache.get(oldest);
+        pronunciationCache.delete(oldest);
+        if (oldUrl && typeof URL.revokeObjectURL === "function") {
+          try { URL.revokeObjectURL(oldUrl); } catch { /* ignore */ }
+        }
+      }
+    }
+    pronunciationCache.set(cacheKey, objectUrl);
+    return objectUrl;
+  } catch {
+    return null;
+  }
 }

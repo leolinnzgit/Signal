@@ -50,6 +50,7 @@ internal static class AzureSpeechChecks
             catch (HeadlineAudioUnavailableException exception) when (exception.Code == "configuration") { }
         }
         CheckIncompleteAudio();
+        CheckPronunciationLexicon();
         var directory = Path.Combine(Path.GetTempPath(), "SignalAzureTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -206,7 +207,7 @@ internal static class AzureSpeechChecks
             using var pcm = new MemoryStream();
             foreach (var voice in voices)
             {
-                var text = string.Concat(voice.Nodes().OfType<XText>().Select(node => node.Value));
+                var text = string.Concat(voice.DescendantNodes().OfType<XText>().Select(node => node.Value));
                 characters += text.Length; Clips++; Texts.Add(text); Voices.Add(voice.Attribute("name")!.Value);
                 marks[voice.Elements(ns + "bookmark").First().Attribute("mark")!.Value] = (ulong)(pcm.Length / 32_000d * TimeSpan.TicksPerSecond);
                 var value = (byte)(SHA256.HashData(Encoding.UTF8.GetBytes(text + Voices.Last()))[0] % 254 + 1);
@@ -216,6 +217,30 @@ internal static class AzureSpeechChecks
             LargestBatchCharacters = Math.Max(LargestBatchCharacters, characters);
             return new AzureSpeechBatch(pcm.ToArray(), marks);
         }
+    }
+
+    private static void CheckPronunciationLexicon()
+    {
+        XNamespace ns = "http://www.w3.org/2001/10/synthesis";
+        var ssml = AzureSpeechAudioRenderer.CreateSsml([
+            new AzureSpeechAudioRenderer.Clip("en-NZ-MollyNeural", "RBNZ governor visits Whangārei & NVDA rallies."),
+            new AzureSpeechAudioRenderer.Clip("zh-TW-HsiaoChenNeural", "NVDA 股價上漲。")
+        ]);
+        var doc = XDocument.Parse(ssml);
+        var voices = doc.Root!.Elements(ns + "voice").ToArray();
+        Assert(voices.Length == 2, "Expected 2 voice elements in lexicon SSML.");
+
+        var enVoice = voices[0];
+        var subs = enVoice.Elements(ns + "sub").ToArray();
+        Assert(subs.Length == 3, $"Expected 3 <sub alias> tags for RBNZ, Whangārei, NVDA; got {subs.Length}.");
+        Assert(subs.Any(s => s.Value == "RBNZ" && s.Attribute("alias")?.Value == "R B N Z"), "Missing RBNZ alias.");
+        Assert(subs.Any(s => s.Value == "Whangārei" && s.Attribute("alias")?.Value == "Fah-ngah-ray"), "Missing Whangārei alias.");
+        Assert(subs.Any(s => s.Value == "NVDA" && s.Attribute("alias")?.Value == "Nvidia"), "Missing NVDA alias.");
+        Assert(string.Concat(enVoice.DescendantNodes().OfType<XText>().Select(n => n.Value)) == "RBNZ governor visits Whangārei & NVDA rallies.",
+            "Lexicon SSML altered underlying text value.");
+
+        var zhVoice = voices[1];
+        Assert(!zhVoice.Elements(ns + "sub").Any(), "Chinese voice should not receive English SSML lexicon substitutions.");
     }
 
     private sealed class LiveSynthesizer(IAzureSpeechSynthesizer inner) : IAzureSpeechSynthesizer

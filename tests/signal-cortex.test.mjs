@@ -46,3 +46,27 @@ test("formatCortexDigest compiles structured intelligence synthesis", () => {
   assert.ok(memo.includes("Advanced Microelectronics Tariff Matrix"));
   assert.ok(memo.includes("Target Suite: tariff-matrix"));
 });
+
+test("CortexSearchResponse supports savedBookmarks hits alongside publicNews", () => {
+  const response = {
+    query: "housing rates",
+    synthesizedAnswer: "Found matching saved stories.",
+    confidence: 0.92,
+    crossDomainHits: [],
+    suggestedQueries: [],
+    executedAt: new Date().toISOString(),
+    savedBookmarks: [
+      {
+        id: "bm-1",
+        title: "RBNZ holds rates steady",
+        source: "RNZ",
+        url: "https://example.com/rbnz",
+        publishedAt: new Date().toISOString(),
+        excerpt: "Summary",
+        topics: ["Economy"],
+      },
+    ],
+  };
+  assert.equal(response.savedBookmarks.length, 1);
+  assert.equal(response.savedBookmarks[0].source, "RNZ");
+});

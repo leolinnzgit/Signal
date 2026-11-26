@@ -286,6 +286,14 @@ Play tap. Eye frames and expression scores remain on the device and are not save
 | Hosting | IIS with optional Tailscale Funnel access |
 | Installability | Web app manifest and service worker |
 
+### Additional Azure AI capabilities
+
+- **Word Lookup pronunciation & NZ/ticker SSML lexicon**: Highlight any word or phrase in the feed or reader to hear Azure Neural English or Mandarin pronunciation (with browser speech fallback), and all Azure Speech briefings apply an NZ/Māori & financial ticker SSML pronunciation lexicon (`RBNZ`, `NZX`, `NVDA`, `Whangārei`, `Aotearoa`, `Kāinga Ora`, etc.).
+- **Semantic bookmark archive search**: When `CortexNews` Azure AI Search is configured, Signal uses a second Free-tier index (`signal-bookmarks-v1`) with local ONNX embeddings to search each user's bookmarked stories inside Signal Cortex and show **Related saved stories** in Reader coverage (falling back to local archive ranking when unconfigured).
+- **Aspect-level Opinion Mining & Wikipedia Entity Linking**: Reader story analysis extracts target-level sentiment pills alongside Wikipedia links for disambiguated entities using the configured `AzureLanguage` resource.
+- **Prompt Shields & profile photo moderation**: When `AzureContentSafety` is configured, Signal Bot and Product Watch screen prompts and scraped snippets with Prompt Shields, and profile photo uploads are screened before saving.
+- **PDF reading in Signal Reader**: Configure `AzureDocumentIntelligence` with `Configure Signal Document Intelligence.cmd` (Free F0 tier supports up to 4 MB PDFs) to extract paragraphs and tables from linked PDFs inside Signal Reader.
+
 ## Repository layout
 
 ```text

@@ -134,3 +134,29 @@ test("sentiment analysis never posts without a security token", async () => {
   assert.equal(result.available, false);
   assert.deepEqual(calls, ["/api/auth/csrf"]);
 });
+
+test("loadArticleSentiment preserves mined aspect opinions when present", async () => {
+  clearSentimentCache();
+  const res = await loadArticleSentiment(
+    "https://example.com/opinion-story",
+    "Earnings",
+    ["Revenue jumped while margins tightened."],
+    undefined,
+    async (path) => {
+      if (path === "/api/auth/csrf") return Response.json({ token: "csrf" });
+      return {
+        ok: true,
+        json: async () => ({
+          available: true,
+          sentiment: "mixed",
+          positiveScore: 0.5,
+          neutralScore: 0.1,
+          negativeScore: 0.4,
+          opinions: [{ target: "Revenue", sentiment: "positive", positiveScore: 0.96, negativeScore: 0.04, assessments: ["jumped"] }],
+        }),
+      };
+    },
+  );
+  assert.equal(res.opinions?.length, 1);
+  assert.equal(res.opinions?.[0].target, "Revenue");
+});

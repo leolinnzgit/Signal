@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ArticleStore, FollowedArticle } from "./NewsDashboard";
 import { calculateEntityFrequency } from "./entity-frequency";
 import EntityTimelineSparkline from "./EntityTimelineSparkline";
-import { fetchMoreCoverage, findCoverageMatches, type CoverageArticle } from "./more-coverage";
+import { fetchMoreCoverageBundle, findCoverageMatches, type CoverageArticle } from "./more-coverage";
 import "./related-stories.css";
 
 const EMPTY_ARTICLES: readonly CoverageArticle[] = [];
@@ -37,9 +37,13 @@ export default function RelatedStoriesModal({
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [entityArticles, setEntityArticles] = useState<CoverageArticle[]>([]);
-  const [indexed, setIndexed] = useState<{ url: string; articles: CoverageArticle[] } | null>(null);
+  const [indexed, setIndexed] = useState<{ url: string; articles: CoverageArticle[]; savedBookmarks: CoverageArticle[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const stats = useMemo(() => calculateEntityFrequency(entity, liveArticles), [entity, liveArticles]);
+  const savedBookmarkMatches = useMemo(() => {
+    if (!story || !isOpen || indexed?.url !== story.url) return EMPTY_ARTICLES;
+    return indexed.savedBookmarks;
+  }, [indexed, isOpen, story]);
   const matches = useMemo(() => {
     if (!story || !isOpen) return entityArticles;
     return findCoverageMatches(story,
@@ -52,9 +56,9 @@ export default function RelatedStoriesModal({
     const controller = new AbortController();
     setLoading(true);
     setIndexed(null);
-    void fetchMoreCoverage(story, controller.signal)
-      .then((articles) => {
-        if (!controller.signal.aborted) setIndexed({ url: story.url, articles });
+    void fetchMoreCoverageBundle(story, controller.signal)
+      .then((bundle) => {
+        if (!controller.signal.aborted) setIndexed({ url: story.url, articles: bundle.articles, savedBookmarks: bundle.savedBookmarks });
       })
       .catch(() => {
         // The feed and loaded history provide related coverage offline as well.
@@ -154,7 +158,7 @@ export default function RelatedStoriesModal({
             </div>
           )}
 
-          {!loading && matches.length === 0 && (
+          {!loading && matches.length === 0 && savedBookmarkMatches.length === 0 && (
             <div className="related-stories-empty">
               {story ? <p>No matching coverage from other publishers was found.</p> : (
                 <>
@@ -205,6 +209,40 @@ export default function RelatedStoriesModal({
                 );
               })}
             </ul>
+          )}
+
+          {story && savedBookmarkMatches.length > 0 && (
+            <section className="related-saved-bookmarks" aria-label="Related saved stories">
+              <h3 className="related-saved-heading">Related saved stories</h3>
+              <ul className="related-stories-list">
+                {savedBookmarkMatches.map((article) => {
+                  const articleDate = Date.parse(article.publishedAt ?? "");
+                  return (
+                    <li key={`saved-${article.url}`} className="related-story-item">
+                      <button
+                        type="button"
+                        className="related-story-btn"
+                        onClick={() => {
+                          onOpenArticle(article);
+                          onClose();
+                        }}
+                      >
+                        <span className="related-story-title" dir="auto">{article.title}</span>
+                        <span className="related-story-source">
+                          Saved · {article.source}
+                          {Number.isFinite(articleDate) && (
+                            <> · <time dateTime={article.publishedAt}>{publishedDate.format(articleDate)}</time></>
+                          )}
+                        </span>
+                        {article.summary && (
+                          <span className="related-story-excerpt" dir="auto">{article.summary}</span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
           )}
         </div>
 

@@ -19,7 +19,8 @@ public sealed class ArticlesController(
     UserManager<ApplicationUser> userManager,
     IArticleAudioPrewarmer? audioPrewarmer = null,
     MarketDataService? marketData = null,
-    NewsLocationService? newsLocations = null) : ControllerBase
+    NewsLocationService? newsLocations = null,
+    IBookmarkSearchService? bookmarkSearch = null) : ControllerBase
 {
     private const int DefaultRetentionDays = 30;
     private const int MaximumSyncItems = 500;
@@ -255,9 +256,25 @@ public sealed class ArticlesController(
             match.BookmarkedAtUtc = bookmarkedAt;
         }
         await database.SaveChangesAsync(cancellationToken);
+        if (bookmarkSearch is not null) await bookmarkSearch.SyncBookmarkAsync(userId, article, cancellationToken);
         if (!request.Bookmarked) await PurgeExpiredAsync(userId, cancellationToken);
 
         return Ok(new BookmarkResponse(url, article.IsBookmarked, article.BookmarkedAtUtc));
+    }
+
+    [HttpGet("bookmarks/semantic-search")]
+    public async Task<IActionResult> SemanticBookmarkSearch(
+        [FromQuery] string? query,
+        [FromQuery] int limit = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = userManager.GetUserId(User);
+        if (userId is null) return Unauthorized();
+        var trimmed = (query ?? "").Trim();
+        if (trimmed.Length == 0) return Ok(new { available = bookmarkSearch is not null, query = "", hits = Array.Empty<BookmarkSearchHit>() });
+        if (bookmarkSearch is null) return Ok(new { available = false, query = trimmed, hits = Array.Empty<BookmarkSearchHit>() });
+        var hits = await bookmarkSearch.SearchAsync(userId, trimmed, Math.Clamp(limit, 1, 20), cancellationToken) ?? [];
+        return Ok(new { available = true, query = trimmed, hits });
     }
 
     [HttpPost("read")]

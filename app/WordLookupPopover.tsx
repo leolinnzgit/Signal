@@ -6,6 +6,7 @@ import {
   extractLookupSelection,
   extractSelectionContext,
   fetchWordLookup,
+  fetchWordPronunciationUrl,
   type PopoverRect,
   type WordLookupMode,
   type WordLookupResponse,
@@ -80,10 +81,28 @@ export default function WordLookupPopover({
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const requestAbort = useRef<AbortController | null>(null);
+  const audioAbort = useRef<AbortController | null>(null);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const [speakingLang, setSpeakingLang] = useState<"en" | "zh" | null>(null);
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 1200,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
   }));
+
+  const stopPronunciation = useCallback(() => {
+    audioAbort.current?.abort();
+    audioAbort.current = null;
+    if (audioElementRef.current) {
+      audioElementRef.current.onended = audioElementRef.current.onerror = null;
+      audioElementRef.current.pause();
+      audioElementRef.current.removeAttribute("src");
+      audioElementRef.current = null;
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+    }
+    setSpeakingLang(null);
+  }, []);
 
   const abortInFlight = useCallback(() => {
     requestAbort.current?.abort();
@@ -92,10 +111,62 @@ export default function WordLookupPopover({
 
   const dismiss = useCallback(() => {
     abortInFlight();
+    stopPronunciation();
     setState({ kind: "closed" });
-  }, [abortInFlight]);
+  }, [abortInFlight, stopPronunciation]);
 
-  useEffect(() => () => abortInFlight(), [abortInFlight]);
+  useEffect(() => () => {
+    abortInFlight();
+    stopPronunciation();
+  }, [abortInFlight, stopPronunciation]);
+
+  const speakWord = useCallback(
+    async (text: string, lang: "en" | "zh") => {
+      const clean = (text || "").trim();
+      if (!clean) return;
+      stopPronunciation();
+      const abort = new AbortController();
+      audioAbort.current = abort;
+      setSpeakingLang(lang);
+
+      const speakWithBrowser = () => {
+        if (abort.signal.aborted) return;
+        if (typeof window === "undefined" || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
+          setSpeakingLang(null);
+          return;
+        }
+        try {
+          const utterance = new window.SpeechSynthesisUtterance(clean);
+          utterance.lang = lang === "zh" ? "zh-CN" : "en-NZ";
+          utterance.onend = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
+          utterance.onerror = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
+          window.speechSynthesis.speak(utterance);
+        } catch {
+          setSpeakingLang(null);
+        }
+      };
+
+      const url = await fetchWordPronunciationUrl(clean, lang, abort.signal);
+      if (abort.signal.aborted) return;
+
+      if (url && typeof window !== "undefined" && typeof window.Audio === "function") {
+        try {
+          const audio = new window.Audio(url);
+          audioElementRef.current = audio;
+          audio.onended = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
+          audio.onerror = () => speakWithBrowser();
+          await audio.play();
+          return;
+        } catch {
+          speakWithBrowser();
+          return;
+        }
+      }
+
+      speakWithBrowser();
+    },
+    [stopPronunciation],
+  );
 
   const inspectSelection = useCallback(() => {
     const root = containerRef.current;
@@ -358,6 +429,15 @@ export default function WordLookupPopover({
           <header className="word-lookup-card-header">
             <div className="word-lookup-heading">
               <h3 className="word-lookup-word">{state.result?.word || state.word}</h3>
+              <button
+                type="button"
+                className={`word-lookup-speak-btn${speakingLang === "en" ? " speaking" : ""}`}
+                onClick={() => void speakWord(state.result?.word || state.word, "en")}
+                aria-label={`Pronounce ${state.result?.word || state.word} in English`}
+                title="Pronounce in English"
+              >
+                🔊
+              </button>
               {state.mode === "english" && state.result?.phonetic && (
                 <span className="word-lookup-phonetic">{state.result.phonetic}</span>
               )}
@@ -465,8 +545,21 @@ export default function WordLookupPopover({
               <>
                 <div className="word-lookup-zh-primary">
                   <span className="word-lookup-zh-label">Simplified Chinese (简体)</span>
-                  <div className="word-lookup-zh-main" lang="zh-Hans">
-                    {state.result.chineseSimplified}
+                  <div className="word-lookup-zh-row">
+                    <div className="word-lookup-zh-main" lang="zh-Hans">
+                      {state.result.chineseSimplified}
+                    </div>
+                    {state.result.chineseSimplified && (
+                      <button
+                        type="button"
+                        className={`word-lookup-speak-btn${speakingLang === "zh" ? " speaking" : ""}`}
+                        onClick={() => void speakWord(state.result!.chineseSimplified!, "zh")}
+                        aria-label={`Pronounce ${state.result.chineseSimplified} in Chinese`}
+                        title="Pronounce in Mandarin Chinese"
+                      >
+                        🔊
+                      </button>
+                    )}
                   </div>
                   {state.result.pinyin && (
                     <div className="word-lookup-pinyin">{state.result.pinyin}</div>

@@ -18,6 +18,7 @@ const {
   extractSelectionContext,
   computePopoverPosition,
   fetchWordLookup,
+  fetchWordPronunciationUrl,
   clearWordLookupCache,
 } = await import(`data:text/javascript;base64,${Buffer.from(transpiled).toString("base64")}`);
 
@@ -138,4 +139,46 @@ test("fetchWordLookup sends CSRF + payload, caches successful results, and maps 
     fetchWordLookup("tariff", "chinese", undefined, signal, errorFetcher(429)),
     /Too many/,
   );
+});
+
+test("fetchWordPronunciationUrl posts to pronounce endpoint, caches URLs, and degrades cleanly on 503", async () => {
+  clearWordLookupCache();
+  let calls = 0;
+  const fakeFetcher = async (url, options) => {
+    calls++;
+    if (url === "/api/auth/csrf") {
+      return new Response(JSON.stringify({ token: "pronounce-csrf" }), { status: 200 });
+    }
+    if (url === "/api/word-lookup/pronounce") {
+      assert.equal(options.headers["X-XSRF-TOKEN"], "pronounce-csrf");
+      const body = JSON.parse(options.body);
+      if (body.text === "unavailable") {
+        return new Response(JSON.stringify({ error: "Not configured" }), { status: 503 });
+      }
+      assert.equal(body.language, "zh-Hans");
+      return new Response(new Uint8Array([82, 73, 70, 70]), { status: 200 });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const originalCreate = URL.createObjectURL;
+  const originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = () => "blob:signal-pronounce-1";
+  URL.revokeObjectURL = () => {};
+  try {
+    const url = await fetchWordPronunciationUrl("通货膨胀", "zh", undefined, fakeFetcher);
+    assert.equal(url, "blob:signal-pronounce-1");
+    assert.equal(calls, 2);
+
+    const cached = await fetchWordPronunciationUrl("通货膨胀", "zh", undefined, fakeFetcher);
+    assert.equal(cached, "blob:signal-pronounce-1");
+    assert.equal(calls, 2);
+
+    const unavailable = await fetchWordPronunciationUrl("unavailable", "en", undefined, fakeFetcher);
+    assert.equal(unavailable, null);
+  } finally {
+    URL.createObjectURL = originalCreate;
+    URL.revokeObjectURL = originalRevoke;
+    clearWordLookupCache();
+  }
 });

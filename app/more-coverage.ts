@@ -64,13 +64,26 @@ export function findCoverageMatches(
   return matches;
 }
 
-export async function fetchMoreCoverage(
+type IndexedBookmarkArticle = {
+  title: string;
+  source: string;
+  url: string;
+  publishedAt: string;
+  excerpt: string;
+};
+
+export type MoreCoverageBundle = {
+  articles: CoverageArticle[];
+  savedBookmarks: CoverageArticle[];
+};
+
+export async function fetchMoreCoverageBundle(
   story: CoverageArticle, signal: AbortSignal, fetcher: typeof fetch = fetch,
-): Promise<CoverageArticle[]> {
+): Promise<MoreCoverageBundle> {
   const csrf = await fetcher("/api/auth/csrf", { credentials: "same-origin", cache: "no-store", signal });
-  if (!csrf.ok) return [];
+  if (!csrf.ok) return { articles: [], savedBookmarks: [] };
   const { token } = await csrf.json() as { token?: string };
-  if (!token) return [];
+  if (!token) return { articles: [], savedBookmarks: [] };
 
   const date = Date.parse(story.publishedAt ?? "");
   const response = await fetcher("/api/article-reader/more-coverage", {
@@ -86,9 +99,23 @@ export async function fetchMoreCoverage(
     }),
     signal,
   });
-  if (!response.ok) return [];
-  const { articles } = await response.json() as { articles?: IndexedCoverageArticle[] };
-  return (articles ?? []).map(({ title, publisher, url, publishedAt, excerpt }) => ({
-    title, source: publisher, url, publishedAt, summary: excerpt,
-  }));
+  if (!response.ok) return { articles: [], savedBookmarks: [] };
+  const { articles, savedBookmarks } = await response.json() as {
+    articles?: IndexedCoverageArticle[];
+    savedBookmarks?: IndexedBookmarkArticle[];
+  };
+  return {
+    articles: (articles ?? []).map(({ title, publisher, url, publishedAt, excerpt }) => ({
+      title, source: publisher, url, publishedAt, summary: excerpt,
+    })),
+    savedBookmarks: (savedBookmarks ?? []).map(({ title, source, url, publishedAt, excerpt }) => ({
+      title, source, url, publishedAt, summary: excerpt,
+    })),
+  };
+}
+
+export async function fetchMoreCoverage(
+  story: CoverageArticle, signal: AbortSignal, fetcher: typeof fetch = fetch,
+): Promise<CoverageArticle[]> {
+  return (await fetchMoreCoverageBundle(story, signal, fetcher)).articles;
 }

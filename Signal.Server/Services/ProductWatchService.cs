@@ -125,7 +125,8 @@ public sealed class ProductWatchService(
     SignalDbContext database,
     NewsService newsService,
     PushNotificationService? pushNotifications,
-    ILogger<ProductWatchService> logger)
+    ILogger<ProductWatchService> logger,
+    AzureContentSafetyService? contentSafety = null)
 {
     public const string DefaultModel = "gpt-6.1-sol";
     public const int MaxWatchedProductsPerUser = 30;
@@ -263,6 +264,7 @@ public sealed class ProductWatchService(
         var cleanCustomPrompt = NormalizeText(customPrompt, 800);
         var cleanOneOffPrompt = NormalizeText(oneOffPrompt, 800);
         var snippets = await GatherDealEvidenceAsync(userId, cleanName, cleanSku, normalizedCurrency, cancellationToken);
+        snippets = await ShieldProductInputsAsync($"{cleanCustomPrompt}\n{cleanOneOffPrompt}".Trim(), snippets, cancellationToken);
         var now = DateTime.UtcNow;
 
         var messages = BuildPriceCheckMessages(
@@ -292,6 +294,31 @@ public sealed class ProductWatchService(
             snippets,
             string.IsNullOrWhiteSpace(chatResult.Model) ? DefaultModel : chatResult.Model,
             now);
+    }
+
+    private async Task<IReadOnlyList<DealEvidenceSnippet>> ShieldProductInputsAsync(
+        string userPrompt,
+        IReadOnlyList<DealEvidenceSnippet> snippets,
+        CancellationToken cancellationToken)
+    {
+        if (contentSafety is not { Enabled: true })
+            return snippets;
+
+        var docs = snippets
+            .Select(s => $"{s.Title}\n{s.Summary}".Trim())
+            .ToArray();
+        var shield = await contentSafety.ShieldPromptAsync(userPrompt, docs, cancellationToken);
+        if (shield.UserPromptAttack)
+        {
+            throw new ArgumentException(shield.Reason);
+        }
+        if (shield.FlaggedDocumentIndices.Length > 0)
+        {
+            var flagged = new HashSet<int>(shield.FlaggedDocumentIndices);
+            logger.LogWarning("Prompt Shields filtered {Count} deal snippet(s) in Product Watch.", flagged.Count);
+            return snippets.Where((_, idx) => !flagged.Contains(idx)).ToList();
+        }
+        return snippets;
     }
 
     public async Task<ProductWatchItemDto> CheckWatchItemAsync(
@@ -560,6 +587,7 @@ public sealed class ProductWatchService(
         }
 
         var snippets = await GatherDealEvidenceAsync(userId, productName, modelOrSku, currency, cancellationToken);
+        snippets = await ShieldProductInputsAsync($"{customPrompt}\n{question}".Trim(), snippets, cancellationToken);
         var now = DateTime.UtcNow;
 
         var sys = new StringBuilder();
