@@ -37,6 +37,12 @@ public sealed class ArticleTranslationException(string message) : Exception(mess
 public sealed record ArticleTranslationResult(bool Available, string Reason, string Title, string[] Paragraphs, string Language);
 public sealed record AzureWordChineseSense(string PartOfSpeech, string Translation, string[] BackTranslations);
 public sealed record AzureWordChineseTranslation(string Simplified, string Traditional, AzureWordChineseSense[] Senses);
+public sealed record AzureTextTranslation(
+    string Text,
+    string? SecondaryText,
+    string TargetLanguage,
+    string? DetectedLanguage,
+    AzureWordChineseSense[] Senses);
 
 public sealed class AzureTranslatorService(
     IOptions<AzureTranslatorOptions> options, IHttpClientFactory clients, IMemoryCache cache)
@@ -198,6 +204,130 @@ public sealed class AzureTranslatorService(
         catch
         {
             return texts.ToArray();
+        }
+        finally
+        {
+            if (acquired) gate.Release();
+        }
+    }
+
+    public async Task<AzureTextTranslation?> TranslateSelectionAsync(
+        string text,
+        string targetLanguage,
+        bool includeDictionaryLookup,
+        CancellationToken token)
+    {
+        var trimmed = (text ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(trimmed)
+            || trimmed.Length > 3_000
+            || !Enabled
+            || !Languages.Contains(targetLanguage, StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        var endpoint = options.Value.Validate();
+        var cacheKey = "azure-selection:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            $"{endpoint}\n{targetLanguage}\n{includeDictionaryLookup}\n{trimmed}")));
+
+        if (cache.TryGetValue(cacheKey, out AzureTextTranslation? ready) && ready is not null)
+            return ready;
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
+        var acquired = false;
+        try
+        {
+            await gate.WaitAsync(deadline.Token);
+            acquired = true;
+            if (cache.TryGetValue(cacheKey, out ready) && ready is not null)
+                return ready;
+
+            var isCognitive = endpoint.Host.EndsWith(".cognitiveservices.azure.com", StringComparison.OrdinalIgnoreCase);
+            var translatePath = isCognitive ? "translator/text/v3.0/translate" : "translate";
+            var isChineseTarget = targetLanguage is "zh-Hans" or "zh-Hant";
+            var query = isChineseTarget
+                ? "?api-version=3.0&textType=plain&to=zh-Hans&to=zh-Hant"
+                : "?api-version=3.0&textType=plain&to=" + Uri.EscapeDataString(targetLanguage);
+
+            var client = clients.CreateClient(HttpClientName);
+            using var translateRequest = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint, translatePath + query));
+            translateRequest.Headers.Add("Ocp-Apim-Subscription-Key", options.Value.Key);
+            if (!string.IsNullOrEmpty(options.Value.Region))
+                translateRequest.Headers.Add("Ocp-Apim-Subscription-Region", options.Value.Region);
+            translateRequest.Content = JsonContent.Create(new[] { new { text = trimmed } });
+
+            using var translateResponse = await client.SendAsync(translateRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+            if (!translateResponse.IsSuccessStatusCode)
+                return null;
+
+            await translateResponse.Content.LoadIntoBufferAsync(512_000, deadline.Token);
+            using var translateDoc = JsonDocument.Parse(await translateResponse.Content.ReadAsStringAsync(deadline.Token));
+            if (translateDoc.RootElement.ValueKind != JsonValueKind.Array || translateDoc.RootElement.GetArrayLength() == 0)
+                return null;
+
+            var firstItem = translateDoc.RootElement[0];
+            string? detectedLanguage = null;
+            if (firstItem.TryGetProperty("detectedLanguage", out var detectedEl)
+                && detectedEl.ValueKind == JsonValueKind.Object
+                && detectedEl.TryGetProperty("language", out var langProp)
+                && langProp.ValueKind == JsonValueKind.String)
+            {
+                var candidate = (langProp.GetString() ?? "").Trim();
+                if (!string.IsNullOrWhiteSpace(candidate)) detectedLanguage = candidate;
+            }
+
+            if (!firstItem.TryGetProperty("translations", out var translationsProp)
+                || translationsProp.ValueKind != JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            var translations = translationsProp.EnumerateArray().ToArray();
+            AzureTextTranslation? result;
+            if (isChineseTarget)
+            {
+                var simplified = translations.FirstOrDefault(t => t.GetProperty("to").GetString() == "zh-Hans")
+                    .TryGetProperty("text", out var simpProp) ? (simpProp.GetString() ?? "").Trim() : "";
+                var traditional = translations.FirstOrDefault(t => t.GetProperty("to").GetString() == "zh-Hant")
+                    .TryGetProperty("text", out var tradProp) ? (tradProp.GetString() ?? "").Trim() : "";
+
+                if (string.IsNullOrWhiteSpace(simplified) && string.IsNullOrWhiteSpace(traditional))
+                    return null;
+
+                if (string.IsNullOrWhiteSpace(simplified)) simplified = traditional;
+                if (string.IsNullOrWhiteSpace(traditional)) traditional = simplified;
+
+                var senses = Array.Empty<AzureWordChineseSense>();
+                if (includeDictionaryLookup && trimmed.Length <= 45)
+                {
+                    senses = await TryLookupChineseDictionarySensesAsync(client, endpoint, isCognitive, trimmed, deadline.Token);
+                }
+
+                var primaryText = targetLanguage == "zh-Hant" ? traditional : simplified;
+                var secondaryText = targetLanguage == "zh-Hant" ? simplified : traditional;
+                result = new AzureTextTranslation(primaryText, secondaryText, targetLanguage, detectedLanguage, senses);
+            }
+            else
+            {
+                var translated = translations.FirstOrDefault(t => t.GetProperty("to").GetString() == targetLanguage)
+                    .TryGetProperty("text", out var textProp) ? (textProp.GetString() ?? "").Trim() : "";
+                if (string.IsNullOrWhiteSpace(translated))
+                    return null;
+
+                result = new AzureTextTranslation(translated, null, targetLanguage, detectedLanguage, []);
+            }
+
+            cache.Set(cacheKey, result, TimeSpan.FromHours(24));
+            return result;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
         }
         finally
         {

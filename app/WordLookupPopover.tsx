@@ -1,12 +1,16 @@
 "use client";
 
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { translationLanguages } from "./article-translation";
 import {
   computePopoverPosition,
+  extractHighlightSelection,
   extractLookupSelection,
   extractSelectionContext,
   fetchWordLookup,
   fetchWordPronunciationUrl,
+  truncateSelectionPreview,
   type PopoverRect,
   type WordLookupMode,
   type WordLookupResponse,
@@ -18,15 +22,22 @@ type PopoverState =
   | {
       kind: "pill";
       word: string;
+      isWordOrPhrase: boolean;
+      isPredominantlyChinese: boolean;
       context: string;
       rect: PopoverRect;
+      portalTarget: HTMLElement;
     }
   | {
       kind: "result";
       word: string;
+      isWordOrPhrase: boolean;
+      isPredominantlyChinese: boolean;
       context: string;
       rect: PopoverRect;
+      portalTarget: HTMLElement;
       mode: WordLookupMode;
+      targetLanguage: string;
       loading: boolean;
       result: WordLookupResponse | null;
       error: string;
@@ -70,10 +81,15 @@ function getElementFromNode(node: Node | null): Element | null {
   return node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
 }
 
+function getLanguageDisplayName(code: string): string {
+  const entry = translationLanguages.find(([langCode]) => langCode === code);
+  return entry ? entry[1] : code;
+}
+
 export default function WordLookupPopover({
   containerRef,
 }: {
-  containerRef: RefObject<HTMLElement | null>;
+  containerRef?: RefObject<HTMLElement | null>;
 }) {
   const [state, setState] = useState<PopoverState>({ kind: "closed" });
   const stateRef = useRef<PopoverState>(state);
@@ -83,7 +99,10 @@ export default function WordLookupPopover({
   const requestAbort = useRef<AbortController | null>(null);
   const audioAbort = useRef<AbortController | null>(null);
   const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [speakingLang, setSpeakingLang] = useState<"en" | "zh" | null>(null);
+  const [copied, setCopied] = useState(false);
+  const langSelectId = useId();
   const [viewport, setViewport] = useState(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 1200,
     height: typeof window !== "undefined" ? window.innerHeight : 800,
@@ -99,7 +118,11 @@ export default function WordLookupPopover({
       audioElementRef.current = null;
     }
     if (typeof window !== "undefined" && window.speechSynthesis) {
-      try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* ignore */
+      }
     }
     setSpeakingLang(null);
   }, []);
@@ -112,12 +135,21 @@ export default function WordLookupPopover({
   const dismiss = useCallback(() => {
     abortInFlight();
     stopPronunciation();
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopied(false);
     setState({ kind: "closed" });
   }, [abortInFlight, stopPronunciation]);
 
   useEffect(() => () => {
     abortInFlight();
     stopPronunciation();
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
   }, [abortInFlight, stopPronunciation]);
 
   const speakWord = useCallback(
@@ -131,15 +163,23 @@ export default function WordLookupPopover({
 
       const speakWithBrowser = () => {
         if (abort.signal.aborted) return;
-        if (typeof window === "undefined" || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== "function") {
+        if (
+          typeof window === "undefined" ||
+          !window.speechSynthesis ||
+          typeof window.SpeechSynthesisUtterance !== "function"
+        ) {
           setSpeakingLang(null);
           return;
         }
         try {
           const utterance = new window.SpeechSynthesisUtterance(clean);
           utterance.lang = lang === "zh" ? "zh-CN" : "en-NZ";
-          utterance.onend = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
-          utterance.onerror = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
+          utterance.onend = () => {
+            if (!abort.signal.aborted) setSpeakingLang(null);
+          };
+          utterance.onerror = () => {
+            if (!abort.signal.aborted) setSpeakingLang(null);
+          };
           window.speechSynthesis.speak(utterance);
         } catch {
           setSpeakingLang(null);
@@ -153,7 +193,9 @@ export default function WordLookupPopover({
         try {
           const audio = new window.Audio(url);
           audioElementRef.current = audio;
-          audio.onended = () => { if (!abort.signal.aborted) setSpeakingLang(null); };
+          audio.onended = () => {
+            if (!abort.signal.aborted) setSpeakingLang(null);
+          };
           audio.onerror = () => speakWithBrowser();
           await audio.play();
           return;
@@ -169,8 +211,9 @@ export default function WordLookupPopover({
   );
 
   const inspectSelection = useCallback(() => {
-    const root = containerRef.current;
-    if (!root) return;
+    if (typeof document === "undefined") return;
+    const scopeRoot = containerRef ? containerRef.current : document.body;
+    if (!scopeRoot) return;
 
     const selection = window.getSelection();
     if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
@@ -184,7 +227,7 @@ export default function WordLookupPopover({
     const focusEl = getElementFromNode(selection.focusNode);
     if (!anchorEl || !focusEl) return;
 
-    if (!root.contains(anchorEl) || !root.contains(focusEl)) {
+    if (!scopeRoot.contains(anchorEl) || !scopeRoot.contains(focusEl)) {
       if (stateRef.current.kind === "pill") {
         setState({ kind: "closed" });
       }
@@ -198,8 +241,8 @@ export default function WordLookupPopover({
       return;
     }
 
-    const word = extractLookupSelection(selection.toString());
-    if (!word) {
+    const highlighted = extractHighlightSelection(selection.toString());
+    if (!highlighted) {
       if (stateRef.current.kind === "pill") {
         setState({ kind: "closed" });
       }
@@ -210,27 +253,36 @@ export default function WordLookupPopover({
     const rect = getSelectionAnchorRect(range);
     if (!rect) return;
 
-    const contextNode =
-      anchorEl.closest(CONTEXT_ANCESTOR_SELECTOR) ?? focusEl.closest(CONTEXT_ANCESTOR_SELECTOR);
-    const context = contextNode?.textContent
-      ? extractSelectionContext(contextNode.textContent, word)
-      : "";
+    const contextNode = highlighted.isWordOrPhrase
+      ? anchorEl.closest(CONTEXT_ANCESTOR_SELECTOR) ?? focusEl.closest(CONTEXT_ANCESTOR_SELECTOR)
+      : null;
+    const context =
+      highlighted.isWordOrPhrase && contextNode?.textContent
+        ? extractSelectionContext(contextNode.textContent, highlighted.text)
+        : "";
+
+    const dialogAncestor = anchorEl.closest("dialog[open]") as HTMLElement | null;
+    const portalTarget = dialogAncestor ?? document.body;
 
     const current = stateRef.current;
     if (
       current.kind === "result" &&
-      current.word === word &&
+      current.word === highlighted.text &&
       current.context === context
     ) {
       return;
     }
 
     abortInFlight();
+    setCopied(false);
     setState({
       kind: "pill",
-      word,
+      word: highlighted.text,
+      isWordOrPhrase: highlighted.isWordOrPhrase,
+      isPredominantlyChinese: highlighted.isPredominantlyChinese,
       context,
       rect,
+      portalTarget,
     });
   }, [abortInFlight, containerRef]);
 
@@ -303,37 +355,88 @@ export default function WordLookupPopover({
     };
   }, [dismiss, inspectSelection]);
 
+  const portalTargetKey = state.kind === "closed" ? null : state.portalTarget;
+  useEffect(() => {
+    const el = popoverRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!el || state.kind === "closed") return;
+    if (!state.portalTarget.isConnected) {
+      dismiss();
+      return;
+    }
+    try {
+      if (typeof el.showPopover === "function" && !el.matches(":popover-open")) {
+        el.showPopover();
+      }
+    } catch {
+      // Ignore environments without Popover API support; fixed positioning still applies.
+    }
+    return () => {
+      try {
+        if (typeof el.hidePopover === "function" && el.matches(":popover-open")) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+  }, [dismiss, portalTargetKey, state.kind]);
+
   const runLookup = useCallback(
-    async (word: string, context: string, rect: PopoverRect, mode: WordLookupMode) => {
+    async (
+      word: string,
+      isWordOrPhrase: boolean,
+      isPredominantlyChinese: boolean,
+      context: string,
+      rect: PopoverRect,
+      portalTarget: HTMLElement,
+      mode: WordLookupMode,
+      targetLanguage: string,
+    ) => {
       abortInFlight();
+      setCopied(false);
       const abort = new AbortController();
       requestAbort.current = abort;
 
       setState({
         kind: "result",
         word,
+        isWordOrPhrase,
+        isPredominantlyChinese,
         context,
         rect,
+        portalTarget,
         mode,
+        targetLanguage,
         loading: true,
         result: null,
         error: "",
       });
 
       try {
-        const result = await fetchWordLookup(word, mode, context || undefined, abort.signal);
+        const result = await fetchWordLookup(
+          word,
+          mode,
+          isWordOrPhrase ? context || undefined : undefined,
+          abort.signal,
+          fetch,
+          mode === "english" ? undefined : targetLanguage,
+        );
         if (abort.signal.aborted) return;
 
         if (!result.available) {
           setState({
             kind: "result",
             word,
+            isWordOrPhrase,
+            isPredominantlyChinese,
             context,
             rect,
+            portalTarget,
             mode,
+            targetLanguage,
             loading: false,
             result: null,
-            error: result.reason || "No lookup result is available for this selection.",
+            error: result.reason || "No lookup or translation result is available for this selection.",
           });
           return;
         }
@@ -341,9 +444,13 @@ export default function WordLookupPopover({
         setState({
           kind: "result",
           word,
+          isWordOrPhrase,
+          isPredominantlyChinese,
           context,
           rect,
+          portalTarget,
           mode,
+          targetLanguage,
           loading: false,
           result,
           error: "",
@@ -353,35 +460,87 @@ export default function WordLookupPopover({
         setState({
           kind: "result",
           word,
+          isWordOrPhrase,
+          isPredominantlyChinese,
           context,
           rect,
+          portalTarget,
           mode,
+          targetLanguage,
           loading: false,
           result: null,
           error:
             err instanceof Error
               ? err.message
-              : "Word lookup could not be completed. Please try again.",
+              : "Lookup could not be completed. Please try again.",
         });
       }
     },
     [abortInFlight],
   );
 
-  if (state.kind === "closed") {
+  const handleCopyText = useCallback((text: string) => {
+    if (!text || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopied(false);
+        }, 1600);
+      },
+      () => {
+        // Ignore clipboard denial.
+      },
+    );
+  }, []);
+
+  if (state.kind === "closed" || typeof document === "undefined" || !state.portalTarget.isConnected) {
     return null;
   }
 
+  const defaultTranslateLang = state.isPredominantlyChinese ? "en" : "zh-Hans";
   const estimatedSize =
     state.kind === "pill"
       ? { width: 280, height: 44 }
-      : { width: Math.min(360, Math.max(260, viewport.width - 24)), height: 320 };
+      : {
+          width: Math.min(state.isWordOrPhrase ? 360 : 420, Math.max(260, viewport.width - 24)),
+          height: state.isWordOrPhrase ? 330 : 360,
+        };
 
   const position = computePopoverPosition(state.rect, viewport, estimatedSize);
 
-  return (
+  const canPronounceSelection =
+    state.kind === "result" && Boolean(extractLookupSelection(state.result?.word || state.word));
+  const chineseSpeakText =
+    state.kind === "result" && state.result?.chineseSimplified
+      ? extractLookupSelection(state.result.chineseSimplified)
+      : null;
+
+  const isChineseTarget =
+    state.kind === "result" &&
+    (state.targetLanguage === "zh-Hans" || state.targetLanguage === "zh-Hant");
+  const primaryTranslatedText =
+    state.kind === "result" && state.result
+      ? state.result.translatedText ??
+        (state.targetLanguage === "zh-Hant"
+          ? state.result.chineseTraditional
+          : state.result.chineseSimplified) ??
+        ""
+      : "";
+  const secondaryChineseScript =
+    state.kind === "result" && state.result && isChineseTarget
+      ? state.targetLanguage === "zh-Hant"
+        ? state.result.chineseSimplified
+        : state.result.chineseTraditional
+      : null;
+  const secondaryChineseLabel = state.kind === "result" && state.targetLanguage === "zh-Hant" ? "简体" : "繁體";
+
+  const content = (
     <div
       ref={popoverRef}
+      popover="manual"
       data-word-lookup-ui="true"
       className={`word-lookup-popover${state.kind === "result" ? " is-expanded" : ""}`}
       style={{ left: `${position.left}px`, top: `${position.top}px` }}
@@ -390,31 +549,185 @@ export default function WordLookupPopover({
         <div
           className="word-lookup-pill"
           role="toolbar"
-          aria-label="Word lookup options"
+          aria-label="Highlight translation and meaning options"
         >
-          <button
-            type="button"
-            className="word-lookup-pill-btn primary"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void runLookup(state.word, state.context, state.rect, "english")}
-          >
-            English meaning
-          </button>
-          <span className="word-lookup-pill-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="word-lookup-pill-btn"
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void runLookup(state.word, state.context, state.rect, "chinese")}
-          >
-            中文 Chinese
-          </button>
+          {state.isWordOrPhrase ? (
+            state.isPredominantlyChinese ? (
+              <>
+                <button
+                  type="button"
+                  className="word-lookup-pill-btn primary"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "translate",
+                      "en",
+                    )
+                  }
+                >
+                  Translate to English
+                </button>
+                <span className="word-lookup-pill-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="word-lookup-pill-btn"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "english",
+                      "zh-Hans",
+                    )
+                  }
+                >
+                  English meaning
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="word-lookup-pill-btn primary"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "english",
+                      "zh-Hans",
+                    )
+                  }
+                >
+                  English meaning
+                </button>
+                <span className="word-lookup-pill-sep" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="word-lookup-pill-btn"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() =>
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "translate",
+                      "zh-Hans",
+                    )
+                  }
+                >
+                  中文 Translate
+                </button>
+              </>
+            )
+          ) : state.isPredominantlyChinese ? (
+            <>
+              <button
+                type="button"
+                className="word-lookup-pill-btn primary"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() =>
+                  void runLookup(
+                    state.word,
+                    state.isWordOrPhrase,
+                    state.isPredominantlyChinese,
+                    state.context,
+                    state.rect,
+                    state.portalTarget,
+                    "translate",
+                    "en",
+                  )
+                }
+              >
+                Translate to English
+              </button>
+              <span className="word-lookup-pill-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="word-lookup-pill-btn"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() =>
+                  void runLookup(
+                    state.word,
+                    state.isWordOrPhrase,
+                    state.isPredominantlyChinese,
+                    state.context,
+                    state.rect,
+                    state.portalTarget,
+                    "translate",
+                    "zh-Hant",
+                  )
+                }
+              >
+                中文 繁體
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="word-lookup-pill-btn primary"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() =>
+                  void runLookup(
+                    state.word,
+                    state.isWordOrPhrase,
+                    state.isPredominantlyChinese,
+                    state.context,
+                    state.rect,
+                    state.portalTarget,
+                    "translate",
+                    "zh-Hans",
+                  )
+                }
+              >
+                中文 Translate
+              </button>
+              <span className="word-lookup-pill-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="word-lookup-pill-btn"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() =>
+                  void runLookup(
+                    state.word,
+                    state.isWordOrPhrase,
+                    state.isPredominantlyChinese,
+                    state.context,
+                    state.rect,
+                    state.portalTarget,
+                    "translate",
+                    "en",
+                  )
+                }
+              >
+                English
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="word-lookup-pill-close"
             onMouseDown={(event) => event.preventDefault()}
             onClick={dismiss}
-            aria-label="Dismiss word lookup"
+            aria-label="Dismiss lookup"
             title="Dismiss"
           >
             &times;
@@ -422,22 +735,29 @@ export default function WordLookupPopover({
         </div>
       ) : (
         <section
-          className="word-lookup-card"
+          className={`word-lookup-card${state.isWordOrPhrase ? "" : " is-passage"}`}
           role="dialog"
-          aria-label={`Lookup for ${state.word}`}
+          aria-label={`Lookup for ${truncateSelectionPreview(state.word, 40)}`}
         >
           <header className="word-lookup-card-header">
             <div className="word-lookup-heading">
-              <h3 className="word-lookup-word">{state.result?.word || state.word}</h3>
-              <button
-                type="button"
-                className={`word-lookup-speak-btn${speakingLang === "en" ? " speaking" : ""}`}
-                onClick={() => void speakWord(state.result?.word || state.word, "en")}
-                aria-label={`Pronounce ${state.result?.word || state.word} in English`}
-                title="Pronounce in English"
+              <h3
+                className="word-lookup-word"
+                title={state.word.length > 72 ? state.word : undefined}
               >
-                🔊
-              </button>
+                {truncateSelectionPreview(state.result?.word || state.word, 72)}
+              </h3>
+              {canPronounceSelection && (
+                <button
+                  type="button"
+                  className={`word-lookup-speak-btn${speakingLang === "en" ? " speaking" : ""}`}
+                  onClick={() => void speakWord(state.result?.word || state.word, "en")}
+                  aria-label={`Pronounce ${state.result?.word || state.word} in English`}
+                  title="Pronounce in English"
+                >
+                  🔊
+                </button>
+              )}
               {state.mode === "english" && state.result?.phonetic && (
                 <span className="word-lookup-phonetic">{state.result.phonetic}</span>
               )}
@@ -446,48 +766,97 @@ export default function WordLookupPopover({
               type="button"
               className="word-lookup-close"
               onClick={dismiss}
-              aria-label="Close word lookup"
+              aria-label="Close lookup"
               title="Close"
             >
               &times;
             </button>
           </header>
 
-          <div className="word-lookup-tabs" role="tablist" aria-label="Lookup mode">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={state.mode === "english"}
-              className="word-lookup-tab"
-              onClick={() => {
-                if (state.mode !== "english" || state.error) {
-                  void runLookup(state.word, state.context, state.rect, "english");
-                }
-              }}
-            >
-              English meaning
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={state.mode === "chinese"}
-              className="word-lookup-tab"
-              onClick={() => {
-                if (state.mode !== "chinese" || state.error) {
-                  void runLookup(state.word, state.context, state.rect, "chinese");
-                }
-              }}
-            >
-              中文 Chinese
-            </button>
-          </div>
+          {state.isWordOrPhrase && (
+            <div className="word-lookup-tabs" role="tablist" aria-label="Lookup mode">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={state.mode === "english"}
+                className="word-lookup-tab"
+                onClick={() => {
+                  if (state.mode !== "english" || state.error) {
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "english",
+                      state.targetLanguage || defaultTranslateLang,
+                    );
+                  }
+                }}
+              >
+                English meaning
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={state.mode !== "english"}
+                className="word-lookup-tab"
+                onClick={() => {
+                  if (state.mode === "english" || state.error) {
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      "translate",
+                      state.targetLanguage || defaultTranslateLang,
+                    );
+                  }
+                }}
+              >
+                Translate
+              </button>
+            </div>
+          )}
+
+          {state.mode !== "english" && (
+            <div className="word-lookup-lang-bar">
+              <label htmlFor={langSelectId}>Translate to</label>
+              <select
+                id={langSelectId}
+                value={state.targetLanguage}
+                onChange={(event) => {
+                  const nextLang = event.target.value;
+                  void runLookup(
+                    state.word,
+                    state.isWordOrPhrase,
+                    state.isPredominantlyChinese,
+                    state.context,
+                    state.rect,
+                    state.portalTarget,
+                    "translate",
+                    nextLang,
+                  );
+                }}
+              >
+                {translationLanguages.map(([code, label]) => (
+                  <option key={code} value={code}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="word-lookup-body">
             {state.loading && (
               <p className="word-lookup-status" role="status">
                 {state.mode === "english"
                   ? "Looking up English meaning…"
-                  : "Translating to Chinese…"}
+                  : `Translating to ${getLanguageDisplayName(state.targetLanguage)}…`}
               </p>
             )}
 
@@ -497,7 +866,18 @@ export default function WordLookupPopover({
                 <button
                   type="button"
                   className="word-lookup-retry"
-                  onClick={() => void runLookup(state.word, state.context, state.rect, state.mode)}
+                  onClick={() =>
+                    void runLookup(
+                      state.word,
+                      state.isWordOrPhrase,
+                      state.isPredominantlyChinese,
+                      state.context,
+                      state.rect,
+                      state.portalTarget,
+                      state.mode,
+                      state.targetLanguage,
+                    )
+                  }
                 >
                   Try again
                 </button>
@@ -541,66 +921,104 @@ export default function WordLookupPopover({
               </>
             )}
 
-            {!state.loading && !state.error && state.result && state.mode === "chinese" && (
+            {!state.loading && !state.error && state.result && state.mode !== "english" && (
               <>
-                <div className="word-lookup-zh-primary">
-                  <span className="word-lookup-zh-label">Simplified Chinese (简体)</span>
-                  <div className="word-lookup-zh-row">
-                    <div className="word-lookup-zh-main" lang="zh-Hans">
-                      {state.result.chineseSimplified}
-                    </div>
-                    {state.result.chineseSimplified && (
-                      <button
-                        type="button"
-                        className={`word-lookup-speak-btn${speakingLang === "zh" ? " speaking" : ""}`}
-                        onClick={() => void speakWord(state.result!.chineseSimplified!, "zh")}
-                        aria-label={`Pronounce ${state.result.chineseSimplified} in Chinese`}
-                        title="Pronounce in Mandarin Chinese"
-                      >
-                        🔊
-                      </button>
-                    )}
-                  </div>
-                  {state.result.pinyin && (
-                    <div className="word-lookup-pinyin">{state.result.pinyin}</div>
-                  )}
-                </div>
-
-                {state.result.chineseTraditional &&
-                  state.result.chineseTraditional !== state.result.chineseSimplified && (
-                    <div className="word-lookup-zh-trad" lang="zh-Hant">
-                      <span className="word-lookup-zh-label">繁體</span>
-                      <span>{state.result.chineseTraditional}</span>
-                    </div>
-                  )}
-
-                {state.result.contextNote && (
-                  <p className="word-lookup-context-note">{state.result.contextNote}</p>
-                )}
-
-                {state.result.chineseSenses.length > 0 && (
-                  <div className="word-lookup-zh-senses">
-                    {state.result.chineseSenses.map((sense, idx) => (
-                      <div key={`${sense.partOfSpeech}-${idx}`} className="word-lookup-zh-sense">
-                        <span className="word-lookup-pos">{sense.partOfSpeech}</span>
-                        <span className="word-lookup-zh-sense-text" lang="zh-Hans">
-                          {sense.translation}
-                        </span>
-                        {sense.backTranslations.length > 0 && (
-                          <span className="word-lookup-zh-back">
-                            ({sense.backTranslations.join(", ")})
-                          </span>
+                {isChineseTarget ? (
+                  <>
+                    <div className="word-lookup-zh-primary">
+                      <span className="word-lookup-zh-label">
+                        {state.targetLanguage === "zh-Hant"
+                          ? "Traditional Chinese (繁體)"
+                          : "Simplified Chinese (简体)"}
+                      </span>
+                      <div className="word-lookup-zh-row">
+                        <div
+                          className={`word-lookup-zh-main${state.isWordOrPhrase ? "" : " is-passage"}`}
+                          lang={state.targetLanguage}
+                        >
+                          {primaryTranslatedText}
+                        </div>
+                        {chineseSpeakText && (
+                          <button
+                            type="button"
+                            className={`word-lookup-speak-btn${speakingLang === "zh" ? " speaking" : ""}`}
+                            onClick={() => void speakWord(chineseSpeakText, "zh")}
+                            aria-label={`Pronounce ${chineseSpeakText} in Chinese`}
+                            title="Pronounce in Mandarin Chinese"
+                          >
+                            🔊
+                          </button>
                         )}
                       </div>
-                    ))}
-                  </div>
+                      {state.result.pinyin && (
+                        <div className="word-lookup-pinyin">{state.result.pinyin}</div>
+                      )}
+                    </div>
+
+                    {secondaryChineseScript && secondaryChineseScript !== primaryTranslatedText && (
+                      <div
+                        className="word-lookup-zh-trad"
+                        lang={state.targetLanguage === "zh-Hant" ? "zh-Hans" : "zh-Hant"}
+                      >
+                        <span className="word-lookup-zh-label">{secondaryChineseLabel}</span>
+                        <span>{secondaryChineseScript}</span>
+                      </div>
+                    )}
+
+                    {state.result.contextNote && (
+                      <p className="word-lookup-context-note">{state.result.contextNote}</p>
+                    )}
+
+                    {state.result.chineseSenses.length > 0 && (
+                      <div className="word-lookup-zh-senses">
+                        {state.result.chineseSenses.map((sense, idx) => (
+                          <div key={`${sense.partOfSpeech}-${idx}`} className="word-lookup-zh-sense">
+                            <span className="word-lookup-pos">{sense.partOfSpeech}</span>
+                            <span className="word-lookup-zh-sense-text" lang="zh-Hans">
+                              {sense.translation}
+                            </span>
+                            {sense.backTranslations.length > 0 && (
+                              <span className="word-lookup-zh-back">
+                                ({sense.backTranslations.join(", ")})
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div className="word-lookup-zh-primary">
+                      <span className="word-lookup-zh-label">
+                        {getLanguageDisplayName(state.targetLanguage)}
+                      </span>
+                      <div
+                        className="word-lookup-translated-text"
+                        lang={state.targetLanguage}
+                        dir="auto"
+                      >
+                        {primaryTranslatedText}
+                      </div>
+                    </div>
+                    {state.result.contextNote && (
+                      <p className="word-lookup-context-note">{state.result.contextNote}</p>
+                    )}
+                  </>
                 )}
 
-                {state.result.source && (
-                  <footer className="word-lookup-footer">
-                    <span>Source: {state.result.source}</span>
-                  </footer>
-                )}
+                <footer className="word-lookup-footer">
+                  <span>{state.result.source ? `Source: ${state.result.source}` : ""}</span>
+                  {primaryTranslatedText && (
+                    <button
+                      type="button"
+                      className="word-lookup-copy-btn"
+                      onClick={() => handleCopyText(primaryTranslatedText)}
+                    >
+                      {copied ? "Copied" : "Copy"}
+                    </button>
+                  )}
+                </footer>
               </>
             )}
           </div>
@@ -608,4 +1026,6 @@ export default function WordLookupPopover({
       )}
     </div>
   );
+
+  return createPortal(content, state.portalTarget);
 }

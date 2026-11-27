@@ -15,6 +15,9 @@ const transpiled = ts.transpileModule(
 
 const {
   extractLookupSelection,
+  extractHighlightSelection,
+  isPredominantlyChineseText,
+  truncateSelectionPreview,
   extractSelectionContext,
   computePopoverPosition,
   fetchWordLookup,
@@ -33,6 +36,46 @@ test("extractLookupSelection cleans punctuation and rejects invalid highlights",
   assert.equal(extractLookupSelection("line one\nline two"), null);
   assert.equal(extractLookupSelection("one two three four five six seven"), null);
   assert.equal(extractLookupSelection("a".repeat(81)), null);
+});
+
+test("extractHighlightSelection handles words, sentences, multi-line passages, Chinese detection, and preview truncation", () => {
+  const shortWord = extractHighlightSelection("  resilience  ");
+  assert.deepEqual(shortWord, {
+    text: "resilience",
+    isWordOrPhrase: true,
+    isPredominantlyChinese: false,
+  });
+
+  const chineseWord = extractHighlightSelection("通貨膨脹。");
+  assert.deepEqual(chineseWord, {
+    text: "通貨膨脹",
+    isWordOrPhrase: true,
+    isPredominantlyChinese: true,
+  });
+
+  const passage = extractHighlightSelection("  First sentence in the article. \r\n\r\n\r\n Second   sentence here!  ");
+  assert.deepEqual(passage, {
+    text: "First sentence in the article.\n\nSecond sentence here!",
+    isWordOrPhrase: false,
+    isPredominantlyChinese: false,
+  });
+
+  const chinesePassage = extractHighlightSelection("各國央行今天維持利率不變。\n官員表示通膨正在降溫。");
+  assert.equal(chinesePassage?.isWordOrPhrase, false);
+  assert.equal(chinesePassage?.isPredominantlyChinese, true);
+
+  assert.equal(isPredominantlyChineseText("Hello world"), false);
+  assert.equal(isPredominantlyChineseText("今天天气很好"), true);
+
+  assert.equal(extractHighlightSelection("12345 67890"), null);
+  assert.equal(extractHighlightSelection("a".repeat(3000))?.text.length, 3000);
+  assert.equal(extractHighlightSelection("a".repeat(3001)), null);
+  assert.equal(extractHighlightSelection("bad\x00control"), null);
+
+  assert.equal(truncateSelectionPreview("Short headline", 40), "Short headline");
+  const truncated = truncateSelectionPreview("Line one\n\nLine two with extra words beyond the limit", 24);
+  assert.ok(truncated.endsWith("…"));
+  assert.ok(truncated.length <= 24);
 });
 
 test("extractSelectionContext isolates the enclosing sentence or bounded window", () => {
@@ -139,6 +182,43 @@ test("fetchWordLookup sends CSRF + payload, caches successful results, and maps 
     fetchWordLookup("tariff", "chinese", undefined, signal, errorFetcher(429)),
     /Too many/,
   );
+
+  // Translate mode passes targetLanguage and separates cache entries by targetLanguage
+  clearWordLookupCache();
+  const translateCalls = [];
+  const translateFetcher = async (url, options) => {
+    translateCalls.push({ url, options });
+    if (url === "/api/auth/csrf") {
+      return new Response(JSON.stringify({ token: "tr-csrf" }), { status: 200 });
+    }
+    const body = JSON.parse(options.body);
+    return new Response(
+      JSON.stringify({
+        available: true,
+        reason: "",
+        word: body.word,
+        mode: body.mode,
+        meanings: [],
+        chineseSenses: [],
+        source: "Azure Translator",
+        translatedText: body.targetLanguage === "ja" ? "市場は上昇しました。" : "Markets rose.",
+        targetLanguage: body.targetLanguage,
+      }),
+      { status: 200 },
+    );
+  };
+
+  const jaRes = await fetchWordLookup("Markets rose.", "translate", undefined, signal, translateFetcher, "ja");
+  assert.equal(jaRes.translatedText, "市場は上昇しました。");
+  assert.equal(JSON.parse(translateCalls[1].options.body).targetLanguage, "ja");
+
+  const enRes = await fetchWordLookup("Markets rose.", "translate", undefined, signal, translateFetcher, "en");
+  assert.equal(enRes.translatedText, "Markets rose.");
+  assert.equal(translateCalls.length, 4);
+
+  // Repeat Japanese request uses cache
+  await fetchWordLookup("Markets rose.", "translate", undefined, signal, translateFetcher, "ja");
+  assert.equal(translateCalls.length, 4);
 });
 
 test("fetchWordPronunciationUrl posts to pronounce endpoint, caches URLs, and degrades cleanly on 503", async () => {

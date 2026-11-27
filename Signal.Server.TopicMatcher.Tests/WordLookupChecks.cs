@@ -16,8 +16,9 @@ internal static class WordLookupChecks
         RunSelectionNormalizationChecks();
         await RunEnglishDictionaryAndFallbackChecksAsync();
         await RunChineseTranslatorAndFallbackChecksAsync();
+        await RunPassageAndMultiLanguageTranslationChecksAsync();
         await RunUnavailableAndControllerChecksAsync();
-        Console.WriteLine("Word lookup passed normalization, English dictionary + AI fallback, Chinese translator + dictionary senses + AI fallback, caching, and controller checks.");
+        Console.WriteLine("Word lookup passed normalization, English dictionary + AI fallback, Chinese/multi-language passage translation, caching, and controller checks.");
     }
 
     private static void Assert(bool condition, string message)
@@ -39,6 +40,17 @@ internal static class WordLookupChecks
         Assert(WordLookupService.NormalizeSelection(new string('a', 81)) == "", "Accepted selection longer than 80 chars.");
         Assert(WordLookupService.IsSingleAsciiWord("inflation"), "Expected single ASCII word.");
         Assert(!WordLookupService.IsSingleAsciiWord("central bank"), "Multi-word phrase should not be single ASCII word.");
+
+        Assert(WordLookupService.NormalizeTranslateText("  First   line.\r\n\r\n\r\nSecond\tline.  ") == "First line.\n\nSecond line.",
+            "NormalizeTranslateText did not normalize multi-line whitespace.");
+        Assert(WordLookupService.NormalizeTranslateText(new string('a', 3_000)) == new string('a', 3_000),
+            "NormalizeTranslateText rejected exact 3,000-character selection.");
+        Assert(WordLookupService.NormalizeTranslateText(new string('a', 3_001)) == "",
+            "NormalizeTranslateText accepted selection over 3,000 characters.");
+        Assert(WordLookupService.NormalizeTranslateText("123 456 789") == "",
+            "NormalizeTranslateText accepted digits without letters.");
+        Assert(WordLookupService.NormalizeTranslateText("bad\0text") == "",
+            "NormalizeTranslateText accepted control characters.");
     }
 
     private static async Task RunEnglishDictionaryAndFallbackChecksAsync()
@@ -173,6 +185,69 @@ internal static class WordLookupChecks
             "Chinese AI fallback did not parse simplified, traditional, and pinyin.");
     }
 
+    private static async Task RunPassageAndMultiLanguageTranslationChecksAsync()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var dictHandler = new MockDictionaryHandler();
+        var translatorHandler = new MockTranslatorHandler();
+        var foundryHandler = new MockFoundryHandler();
+
+        using var dictClient = new HttpClient(dictHandler);
+        using var translatorClient = new HttpClient(translatorHandler);
+        using var foundryClient = new HttpClient(foundryHandler);
+
+        var factory = new RoutingClientFactory(new Dictionary<string, HttpClient>
+        {
+            [WordLookupService.DictionaryHttpClientName] = dictClient,
+            [AzureTranslatorService.HttpClientName] = translatorClient,
+            [MicrosoftFoundryService.HttpClientName] = foundryClient,
+        });
+
+        var translator = new AzureTranslatorService(
+            Options.Create(new AzureTranslatorOptions
+            {
+                Key = "fake-test-key-not-a-credential",
+                Region = "australiaeast",
+            }),
+            factory,
+            cache);
+        var foundry = new MicrosoftFoundryService(
+            Options.Create(new MicrosoftFoundryOptions
+            {
+                Endpoint = "https://signal-test.services.ai.azure.com/",
+                Key = "test-foundry-api-key-1234567890",
+                Deployment = "gpt-4.1-mini",
+            }),
+            factory,
+            NullLogger<MicrosoftFoundryService>.Instance);
+
+        var service = new WordLookupService(translator, foundry, factory, cache, NullLogger<WordLookupService>.Instance);
+
+        var passage = "Central banks held interest rates steady today.\n\nOfficials cited cooling inflation.";
+        var zhPassage = await service.LookupAsync(passage, "translate", null, CancellationToken.None, "zh-Hans");
+        Assert(zhPassage.Available && zhPassage.Source == "Azure Translator", "Passage translation to Chinese failed.");
+        Assert(zhPassage.TranslatedText == "各国央行今天维持利率不变。\n\n官员表示通胀正在降温。", "Passage simplified Chinese mismatch.");
+        Assert(zhPassage.ChineseSimplified == zhPassage.TranslatedText && zhPassage.ChineseTraditional == "各國央行今天維持利率不變。\n\n官員表示通膨正在降溫。",
+            "Passage simplified/traditional Chinese mismatch.");
+        Assert(translatorHandler.DictionaryCalls == 0, "Multi-sentence passage should not trigger word dictionary lookup.");
+
+        var enPassage = await service.LookupAsync("各國央行今天維持利率不變。\n\n官員表示通膨正在降溫。", "translate", null, CancellationToken.None, "en");
+        Assert(enPassage.Available && enPassage.TargetLanguage == "en" && enPassage.TranslatedText == "Central banks kept interest rates steady today.",
+            "Chinese passage translation to English failed.");
+
+        var jaPassage = await service.LookupAsync("Markets rose today.", "translate", null, CancellationToken.None, "ja");
+        Assert(jaPassage.Available && jaPassage.TargetLanguage == "ja" && jaPassage.TranslatedText == "今日の市場は上昇しました。",
+            "Passage translation to Japanese failed.");
+
+        // Foundry AI fallback for passage translation when Azure Translator is disabled
+        using var fallbackCache = new MemoryCache(new MemoryCacheOptions());
+        var disabledTranslator = new AzureTranslatorService(Options.Create(new AzureTranslatorOptions()), factory, fallbackCache);
+        var fallbackService = new WordLookupService(disabledTranslator, foundry, factory, fallbackCache, NullLogger<WordLookupService>.Instance);
+        var aiEnPassage = await fallbackService.LookupAsync("通胀正在降温。", "translate", null, CancellationToken.None, "en");
+        Assert(aiEnPassage.Available && aiEnPassage.Source == "Signal AI" && aiEnPassage.TranslatedText == "Inflation is cooling.",
+            "AI fallback for generic passage translation failed.");
+    }
+
     private static async Task RunUnavailableAndControllerChecksAsync()
     {
         using var cache = new MemoryCache(new MemoryCacheOptions());
@@ -215,6 +290,16 @@ internal static class WordLookupChecks
 
         var badWord = await controller.Lookup(new WordLookupController.WordLookupRequest("12345", "english"), CancellationToken.None);
         Assert(badWord is BadRequestObjectResult, "Controller accepted invalid word.");
+
+        var badTargetLang = await controller.Lookup(
+            new WordLookupController.WordLookupRequest("Markets rose today.", "translate", null, "xx-INVALID"),
+            CancellationToken.None);
+        Assert(badTargetLang is BadRequestObjectResult, "Controller accepted unsupported target language.");
+
+        var validPassage = await controller.Lookup(
+            new WordLookupController.WordLookupRequest("Markets rose today.\nAnalysts reacted.", "translate", null, "en"),
+            CancellationToken.None);
+        Assert(validPassage is OkObjectResult, "Controller rejected valid multi-line translate request.");
 
         var badPronounce = await controller.Pronounce(new WordLookupController.WordPronounceRequest("12345", "en"), CancellationToken.None);
         Assert(badPronounce is BadRequestObjectResult, "Pronounce controller accepted invalid word.");
@@ -316,23 +401,50 @@ internal static class WordLookupChecks
             }
 
             TranslateCalls++;
-            var (simp, trad) = text.Equals("tariff", StringComparison.OrdinalIgnoreCase)
-                ? ("关税", "關稅")
-                : ("通货膨胀", "通貨膨脹");
-            var translateJson = JsonSerializer.Serialize(new[]
+            var query = request.RequestUri!.Query;
+            if (query.Contains("to=zh-Hans", StringComparison.Ordinal))
+            {
+                var (simp, trad) = text.Equals("tariff", StringComparison.OrdinalIgnoreCase)
+                    ? ("关税", "關稅")
+                    : text.Contains('\n')
+                        ? ("各国央行今天维持利率不变。\n\n官员表示通胀正在降温。", "各國央行今天維持利率不變。\n\n官員表示通膨正在降溫。")
+                        : ("通货膨胀", "通貨膨脹");
+                var translateJson = JsonSerializer.Serialize(new[]
+                {
+                    new
+                    {
+                        detectedLanguage = new { language = "en", score = 1.0 },
+                        translations = new[]
+                        {
+                            new { text = simp, to = "zh-Hans" },
+                            new { text = trad, to = "zh-Hant" },
+                        },
+                    },
+                });
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(translateJson, Encoding.UTF8, "application/json"),
+                };
+            }
+
+            var targetLang = query.Contains("to=ja", StringComparison.Ordinal) ? "ja" : "en";
+            var translatedOutput = targetLang == "ja"
+                ? "今日の市場は上昇しました。"
+                : "Central banks kept interest rates steady today.";
+            var genericJson = JsonSerializer.Serialize(new[]
             {
                 new
                 {
+                    detectedLanguage = new { language = "zh-Hans", score = 1.0 },
                     translations = new[]
                     {
-                        new { text = simp, to = "zh-Hans" },
-                        new { text = trad, to = "zh-Hant" },
+                        new { text = translatedOutput, to = targetLang },
                     },
                 },
             });
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(translateJson, Encoding.UTF8, "application/json"),
+                Content = new StringContent(genericJson, Encoding.UTF8, "application/json"),
             };
         }
     }
@@ -347,7 +459,15 @@ internal static class WordLookupChecks
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
             var systemPrompt = body.RootElement.GetProperty("messages")[0].GetProperty("content").GetString() ?? "";
 
-            var innerJson = systemPrompt.Contains("Chinese", StringComparison.OrdinalIgnoreCase)
+            var innerJson = systemPrompt.Contains("Translate the highlighted text", StringComparison.OrdinalIgnoreCase)
+                ? """
+                  {
+                    "translatedText": "Inflation is cooling.",
+                    "detectedLanguage": "zh-Hans",
+                    "contextNote": null
+                  }
+                  """
+                : systemPrompt.Contains("Chinese", StringComparison.OrdinalIgnoreCase)
                 ? """
                   {
                     "simplified": "通货膨胀",

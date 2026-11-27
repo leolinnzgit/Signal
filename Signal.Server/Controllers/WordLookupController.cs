@@ -15,21 +15,25 @@ public sealed class WordLookupController(
     ILogger<WordLookupController> logger,
     AzureSpeechAudioRenderer? speechRenderer = null) : ControllerBase
 {
-    public sealed record WordLookupRequest(string? Word, string? Mode, string? Context = null);
+    public sealed record WordLookupRequest(string? Word, string? Mode, string? Context = null, string? TargetLanguage = null);
     public sealed record WordPronounceRequest(string? Text, string? Language = null);
 
     [HttpPost]
-    [RequestSizeLimit(4_096)]
+    [RequestSizeLimit(32_768)]
     public async Task<IActionResult> Lookup([FromBody] WordLookupRequest? request, CancellationToken token)
     {
         var rawMode = (request?.Mode ?? "").Trim().ToLowerInvariant();
-        var normalizedWord = WordLookupService.NormalizeSelection(request?.Word);
+        var rawTarget = request?.TargetLanguage?.Trim();
+        var isLookupMode = rawMode is "english" or "chinese" or "translate";
+        var normalizedWord = rawMode == "english"
+            ? WordLookupService.NormalizeSelection(request?.Word)
+            : WordLookupService.NormalizeTranslateText(request?.Word);
 
         WordLookupResult Unavailable(string reason) => new(
             Available: false,
             Reason: reason,
             Word: normalizedWord,
-            Mode: rawMode is "english" or "chinese" ? rawMode : "english",
+            Mode: isLookupMode ? rawMode : "english",
             Phonetic: null,
             Meanings: [],
             ContextNote: null,
@@ -39,14 +43,19 @@ public sealed class WordLookupController(
             ChineseSenses: [],
             Source: "");
 
-        if (rawMode is not ("english" or "chinese") || normalizedWord.Length == 0)
+        if (!isLookupMode || normalizedWord.Length == 0)
         {
-            return BadRequest(Unavailable("Highlight a valid word or short phrase and choose English meaning or Chinese translation."));
+            return BadRequest(Unavailable("Highlight readable text and choose English meaning or a translation language."));
+        }
+
+        if (!string.IsNullOrEmpty(rawTarget) && !AzureTranslatorService.Languages.Contains(rawTarget, StringComparer.Ordinal))
+        {
+            return BadRequest(Unavailable("Choose a supported translation language."));
         }
 
         try
         {
-            var result = await wordLookupService.LookupAsync(normalizedWord, rawMode, request?.Context, token);
+            var result = await wordLookupService.LookupAsync(normalizedWord, rawMode, request?.Context, token, rawTarget);
             return Ok(result);
         }
         catch (ArgumentException exception)

@@ -1,4 +1,4 @@
-export type WordLookupMode = "english" | "chinese";
+export type WordLookupMode = "english" | "chinese" | "translate";
 
 export type WordLookupMeaning = {
   partOfSpeech: string;
@@ -26,6 +26,15 @@ export type WordLookupResponse = {
   pinyin?: string | null;
   chineseSenses: WordLookupChineseSense[];
   source: string;
+  translatedText?: string | null;
+  targetLanguage?: string | null;
+  detectedLanguage?: string | null;
+};
+
+export type HighlightedTextSelection = {
+  text: string;
+  isWordOrPhrase: boolean;
+  isPredominantlyChinese: boolean;
 };
 
 export type PopoverRect = {
@@ -46,7 +55,11 @@ export type PopoverPosition = {
 const EDGE_TRIM_REGEX =
   /^["'“”‘’()[\]{},.;:!?—–…«»《》「」『』。，、]+|["'“”‘’()[\]{},.;:!?—–…«»《》「」『』。，、]+$/g;
 const HAS_LETTER_REGEX = /[\p{L}]/u;
+const HAN_CHAR_REGEX = /\p{Script=Han}/gu;
+const ALL_LETTER_REGEX = /\p{L}/gu;
+const DISALLOWED_CONTROL_REGEX = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/;
 const MAX_CACHE_ENTRIES = 100;
+const MAX_TRANSLATE_SELECTION_LENGTH = 3000;
 
 const lookupCache = new Map<string, WordLookupResponse>();
 const pronunciationCache = new Map<string, string>();
@@ -65,13 +78,21 @@ export function clearWordLookupCache(): void {
   pronunciationCache.clear();
 }
 
+export function isPredominantlyChineseText(text: string): boolean {
+  if (typeof text !== "string" || !text) return false;
+  const letters = text.match(ALL_LETTER_REGEX);
+  if (!letters || letters.length === 0) return false;
+  const han = text.match(HAN_CHAR_REGEX);
+  return Boolean(han && han.length > 0 && han.length / letters.length >= 0.5);
+}
+
 /**
  * Extracts and validates a highlighted word or short phrase (1 to 6 words, up to 80 chars).
  * Returns null for multi-line selections, empty strings, punctuation-only, or pure numbers.
  */
 export function extractLookupSelection(rawText: string): string | null {
   if (typeof rawText !== "string") return null;
-  if (/[\r\n]/.test(rawText)) return null;
+  if (/[\r\n]/.test(rawText) || DISALLOWED_CONTROL_REGEX.test(rawText)) return null;
 
   const collapsed = rawText.trim().replace(/\s+/g, " ");
   const cleaned = collapsed.replace(EDGE_TRIM_REGEX, "").trim();
@@ -82,6 +103,48 @@ export function extractLookupSelection(rawText: string): string | null {
   if (wordCount > 6) return null;
 
   return cleaned;
+}
+
+/**
+ * Extracts any valid highlighted text (single word, short phrase, sentence, or multi-line passage up to 3,000 chars).
+ */
+export function extractHighlightSelection(rawText: string): HighlightedTextSelection | null {
+  if (typeof rawText !== "string") return null;
+
+  const shortSelection = extractLookupSelection(rawText);
+  if (shortSelection) {
+    return {
+      text: shortSelection,
+      isWordOrPhrase: true,
+      isPredominantlyChinese: isPredominantlyChineseText(shortSelection),
+    };
+  }
+
+  if (DISALLOWED_CONTROL_REGEX.test(rawText)) return null;
+
+  const normalizedLines = rawText
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.trim().replace(/[ \t]+/g, " "))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  if (!normalizedLines || normalizedLines.length > MAX_TRANSLATE_SELECTION_LENGTH) return null;
+  if (!HAS_LETTER_REGEX.test(normalizedLines)) return null;
+
+  return {
+    text: normalizedLines,
+    isWordOrPhrase: false,
+    isPredominantlyChinese: isPredominantlyChineseText(normalizedLines),
+  };
+}
+
+export function truncateSelectionPreview(text: string, maxLength = 72): string {
+  const singleLine = (text || "").replace(/\s+/g, " ").trim();
+  if (singleLine.length <= maxLength) return singleLine;
+  return `${singleLine.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
 }
 
 /**
@@ -183,9 +246,19 @@ export function computePopoverPosition(
   };
 }
 
-function buildCacheKey(word: string, mode: WordLookupMode, context?: string): string {
-  const ctxKey = (context ?? "").trim().slice(0, 80);
-  return `${mode}::${word.toLowerCase()}::${ctxKey}`;
+function buildCacheKey(
+  word: string,
+  mode: WordLookupMode,
+  context?: string,
+  targetLanguage?: string,
+): string {
+  const effectiveLang = targetLanguage ?? (mode === "chinese" ? "zh-Hans" : "");
+  const textSig =
+    word.length <= 160
+      ? word.toLowerCase()
+      : `${word.slice(0, 60).toLowerCase()}..${word.slice(-60).toLowerCase()}#${word.length}`;
+  const ctxKey = mode === "english" ? (context ?? "").trim().slice(0, 80) : "";
+  return `${mode}::${effectiveLang}::${textSig}::${ctxKey}`;
 }
 
 export async function fetchWordLookup(
@@ -194,8 +267,9 @@ export async function fetchWordLookup(
   context: string | undefined,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
+  targetLanguage?: string,
 ): Promise<WordLookupResponse> {
-  const key = buildCacheKey(word, mode, context);
+  const key = buildCacheKey(word, mode, context, targetLanguage);
   const cached = lookupCache.get(key);
   if (cached) {
     return cached;
@@ -207,11 +281,25 @@ export async function fetchWordLookup(
     signal,
   });
   if (!csrf.ok) {
-    throw new Error("Sign in again to look up words.");
+    throw new Error("Sign in again to look up or translate text.");
   }
   const { token } = (await csrf.json()) as { token?: string };
   if (!token) {
-    throw new Error("Sign in again to look up words.");
+    throw new Error("Sign in again to look up or translate text.");
+  }
+
+  const payload: {
+    word: string;
+    mode: WordLookupMode;
+    context?: string;
+    targetLanguage?: string;
+  } = {
+    word,
+    mode,
+    context: context?.trim() || undefined,
+  };
+  if (targetLanguage) {
+    payload.targetLanguage = targetLanguage;
   }
 
   const response = await fetcher("/api/word-lookup", {
@@ -223,20 +311,16 @@ export async function fetchWordLookup(
       "Content-Type": "application/json",
       "X-XSRF-TOKEN": token,
     },
-    body: JSON.stringify({
-      word,
-      mode,
-      context: context?.trim() || undefined,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
     throw new Error(
       response.status === 401
-        ? "Sign in again to look up words."
+        ? "Sign in again to look up or translate text."
         : response.status === 429
           ? "Too many lookup requests. Please try again shortly."
-          : "Word lookup could not be completed. Please try again.",
+          : "Lookup could not be completed. Please try again.",
     );
   }
 
@@ -246,7 +330,7 @@ export async function fetchWordLookup(
     typeof data.reason !== "string" ||
     typeof data.word !== "string"
   ) {
-    throw new Error("The word lookup response was incomplete. Please try again.");
+    throw new Error("The lookup response was incomplete. Please try again.");
   }
 
   if (data.available) {

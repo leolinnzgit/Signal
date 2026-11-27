@@ -6,6 +6,15 @@
   pointer-events: auto;
 }
 
+.word-lookup-popover[popover] {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  inset: auto;
+}
+
 .word-lookup-pill {
   display: inline-flex;
   align-items: center;
@@ -85,6 +94,10 @@
   background: var(--content-background);
   box-shadow: 0 1.15rem 2.75rem var(--shadow);
   overflow: hidden;
+}
+
+.word-lookup-card.is-passage {
+  width: min(420px, calc(100vw - 24px));
 }
 
 .word-lookup-card-header {
@@ -297,6 +310,59 @@
   font-size: 1.35rem;
   font-weight: 700;
   line-height: 1.35;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.word-lookup-zh-main.is-passage {
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.word-lookup-lang-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.45rem 0.95rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card-background);
+  font-size: 0.78rem;
+  color: var(--text-strong-muted);
+}
+
+.word-lookup-lang-bar select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0.25rem 0.45rem;
+  background: var(--content-background);
+  color: var(--page-text);
+  font-size: 0.78rem;
+}
+
+.word-lookup-translated-text {
+  font-size: 0.96rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.word-lookup-copy-btn {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0.2rem 0.55rem;
+  background: var(--card-background);
+  color: var(--page-text);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.word-lookup-copy-btn:hover {
+  background: var(--paper-deep);
 }
 
 .word-lookup-pinyin {
