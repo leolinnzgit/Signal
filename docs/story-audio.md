@@ -106,8 +106,23 @@ For an alternate IIS directory, pass `-SitePath`. For different default voices,
 pass `-EnglishVoice` and/or `-ChineseVoice` using Azure voice short names. Both
 must be available standard neural English/Chinese voices in your chosen region.
 ASP.NET Core can also read `Speech__Provider`, `Speech__Key`, `Speech__Region`,
-`Speech__EnglishVoice`, and `Speech__ChineseVoice` from server environment variables.
+`Speech__FallbackKey`, `Speech__FallbackRegion`, `Speech__EnglishVoice`, and
+`Speech__ChineseVoice` from server environment variables.
 For local development, use .NET user secrets rather than putting keys in source.
+
+To keep using a Free F0 resource first and only overflow to a paid Standard S0
+resource when F0's monthly quota is exhausted, configure `Speech:FallbackKey`
+(and optional `Speech:FallbackRegion` if the S0 resource is in a different
+region, defaulting to `Speech:Region`), or run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Configure-SignalSpeech.ps1" -Fallback
+```
+
+Signal always sends requests to the primary F0 key first and only falls back to
+the secondary S0 key when Azure's STS endpoint confirms `403 Quota Exceeded`
+(with a bounded cooldown up to 1 hour before re-checking F0). Invalid primary
+keys (`401`) or transient throttling (`429`) do not fall back to S0.
 
 New clips are grouped into SSML requests (at most 4,000 characters and 50 voices),
 with bookmarks to preserve exact speech boundaries. Repeated clips are reused

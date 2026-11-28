@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
@@ -100,10 +101,80 @@ internal static class VoiceSearchChecks
 
         var okDisabled = await controller.TranscribeBytesAsync(validWav, "en-NZ", CancellationToken.None);
         Require(okDisabled is OkObjectResult, "Valid WAV bytes should return structured VoiceTranscriptionResult.");
+
+        // 7. F0 401 -> STS 403 -> S0 STT fallback, and F0 401 -> STS 401 -> no fallback
+        const string f0Key = "f0-stt-primary-key-0123456789";
+        const string s0Key = "s0-stt-fallback-key-0123456789";
+        var fallbackOpts = Options.Create(new AzureSpeechOptions
+        {
+            Provider = "Azure",
+            Key = f0Key,
+            Region = "eastus",
+            FallbackKey = s0Key,
+        });
+
+        var sttFallbackHandler = new FakeSttFallbackHandler(f0Key, s0Key, HttpStatusCode.Forbidden);
+        using var sttClient = new HttpClient(sttFallbackHandler);
+        var sttCreds = new AzureSpeechCredentialProvider(fallbackOpts, sttClient);
+        var sttFallbackTranscriber = new AzureSpeechTranscriber(
+            fallbackOpts,
+            new DelegateHttpClientFactory(sttClient),
+            NullLogger<AzureSpeechTranscriber>.Instance,
+            sttCreds);
+        var fallbackResult = await sttFallbackTranscriber.TranscribeWaveAsync(validWav, "en-NZ", CancellationToken.None);
+        Require(fallbackResult.Available && fallbackResult.Text == "Fallback worked.", "STT did not fall back to S0 on STS 403.");
+        Require(sttFallbackHandler.F0SttCalls == 1 && sttFallbackHandler.S0SttCalls == 1 && sttFallbackHandler.StsCalls == 1,
+            "STT fallback did not call F0, probe STS, and retry with S0.");
+
+        var sttDeniedHandler = new FakeSttFallbackHandler(f0Key, s0Key, HttpStatusCode.Unauthorized);
+        using var sttDeniedClient = new HttpClient(sttDeniedHandler);
+        var sttDeniedCreds = new AzureSpeechCredentialProvider(fallbackOpts, sttDeniedClient);
+        var sttDeniedTranscriber = new AzureSpeechTranscriber(
+            fallbackOpts,
+            new DelegateHttpClientFactory(sttDeniedClient),
+            NullLogger<AzureSpeechTranscriber>.Instance,
+            sttDeniedCreds);
+        var deniedResult = await sttDeniedTranscriber.TranscribeWaveAsync(validWav, "en-NZ", CancellationToken.None);
+        Require(!deniedResult.Available && sttDeniedHandler.S0SttCalls == 0, "STT fell back to S0 when STS returned 401 instead of 403.");
     }
 
     private sealed class TestHttpClientFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new();
+    }
+
+    private sealed class DelegateHttpClientFactory(HttpClient client) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => client;
+    }
+
+    private sealed class FakeSttFallbackHandler(string f0Key, string s0Key, HttpStatusCode stsStatus) : HttpMessageHandler
+    {
+        public int F0SttCalls, S0SttCalls, StsCalls;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var key = request.Headers.TryGetValues("Ocp-Apim-Subscription-Key", out var values) ? values.FirstOrDefault() : "";
+            if (request.RequestUri?.AbsolutePath == "/sts/v1.0/issueToken")
+            {
+                StsCalls++;
+                return Task.FromResult(new HttpResponseMessage(stsStatus));
+            }
+
+            if (key == f0Key)
+            {
+                F0SttCalls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
+            }
+            if (key == s0Key)
+            {
+                S0SttCalls++;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"RecognitionStatus":"Success","DisplayText":"Fallback worked."}""", Encoding.UTF8, "application/json")
+                });
+            }
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        }
     }
 }

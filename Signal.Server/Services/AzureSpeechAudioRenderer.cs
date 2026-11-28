@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -12,16 +13,23 @@ public sealed class AzureSpeechAudioRenderer
     private readonly AzureSpeechOptions settings;
     private readonly HttpClient client;
     private readonly IAzureSpeechSynthesizer synth;
+    private readonly AzureSpeechCredentialProvider credentials;
     private readonly HeadlineAudioClipCache cache;
     private readonly SemaphoreSlim voiceLock = new(1, 1);
     private IReadOnlyList<NarrationVoice>? voices;
     private DateTimeOffset voicesExpire;
 
-    internal AzureSpeechAudioRenderer(IOptions<AzureSpeechOptions> options, HttpClient client, IAzureSpeechSynthesizer synth, string cacheDirectory)
+    internal AzureSpeechAudioRenderer(
+        IOptions<AzureSpeechOptions> options,
+        HttpClient client,
+        IAzureSpeechSynthesizer synth,
+        string cacheDirectory,
+        AzureSpeechCredentialProvider? credentials = null)
     {
         settings = options.Value;
         this.client = client;
         this.synth = synth;
+        this.credentials = credentials ?? new AzureSpeechCredentialProvider(options, client);
         cache = new HeadlineAudioClipCache(cacheDirectory);
     }
 
@@ -44,9 +52,7 @@ public sealed class AzureSpeechAudioRenderer
         try
         {
             if (voices is not null && voicesExpire > DateTimeOffset.UtcNow) return voices;
-            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{settings.Region}.tts.speech.microsoft.com/cognitiveservices/voices/list");
-            request.Headers.Add("Ocp-Apim-Subscription-Key", settings.Key);
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            using var response = await SendVoicesWithFallbackAsync(token);
             if (!response.IsSuccessStatusCode)
                 throw new HeadlineAudioUnavailableException("voices", "Azure Speech voice choices could not be loaded. Check the Speech resource key and region, then try again.");
             await using var input = await response.Content.ReadAsStreamAsync(token);
@@ -71,6 +77,31 @@ public sealed class AzureSpeechAudioRenderer
             return voices;
         }
         finally { voiceLock.Release(); }
+    }
+
+    private async Task<HttpResponseMessage> SendVoicesWithFallbackAsync(CancellationToken token)
+    {
+        var credential = credentials.GetActiveCredential();
+        var response = await SendVoicesRequestAsync(credential, token);
+        if (!response.IsSuccessStatusCode
+            && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+            && !credential.IsFallback)
+        {
+            var fallback = await credentials.TryGetFallbackAsync(credential, token);
+            if (fallback is not null)
+            {
+                response.Dispose();
+                return await SendVoicesRequestAsync(fallback, token);
+            }
+        }
+        return response;
+    }
+
+    private async Task<HttpResponseMessage> SendVoicesRequestAsync(AzureSpeechCredential credential, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{credential.Region}.tts.speech.microsoft.com/cognitiveservices/voices/list");
+        request.Headers.Add("Ocp-Apim-Subscription-Key", credential.Key);
+        return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
     }
 
     private static string Field(JsonElement voice, string name) => voice.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString()! : "";
