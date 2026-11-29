@@ -2,7 +2,7 @@ using System.Xml.Linq;
 
 namespace Signal.Server.Services;
 
-public sealed record ArticleAudioStreamStatus(double[] Starts, bool Complete, double Duration, string? Error);
+public sealed record ArticleAudioStreamStatus(double[] Starts, bool Complete, double Duration, string? Error, string? Code = null);
 
 // Sessions belong to the signed-in user. A native <audio> request receives MP3
 // bytes directly, so playback does not rely on foreground JavaScript timers.
@@ -98,7 +98,8 @@ public sealed class ArticleAudioStreamService
         }
         catch (Exception exception)
         {
-            session.Fail(exception is HeadlineAudioUnavailableException known ? known.Message : "The audio stream stopped. Try again or prepare a recording.");
+            var failure = exception as HeadlineAudioUnavailableException;
+            session.Fail(failure?.Message ?? "The audio stream stopped. Try again or prepare a recording.", failure?.Code);
             throw;
         }
         finally { if (entered) generation.Release(); }
@@ -122,6 +123,7 @@ public sealed class ArticleAudioStreamService
         private byte[]? recording = ready?.Wave;
         private bool started = ready is not null, complete = ready is not null;
         private string? error;
+        private string? errorCode;
         private double duration = ready is null ? 0 : (ready.Wave.Length - 44) / 32_000d;
         public string ContentType { get; } = ready is null ? "audio/mpeg" : "audio/wav";
         public string Id { get; } = Guid.NewGuid().ToString("N");
@@ -131,7 +133,7 @@ public sealed class ArticleAudioStreamService
         public bool Running { get { lock (gate) return started && !complete && error is null; } }
         public byte[]? Recording { get { lock (gate) return recording; } }
         public bool TryStart() { lock (gate) { if (started) return false; started = true; return true; } }
-        public ArticleAudioStreamStatus Status { get { lock (gate) return new(starts.TakeWhile(start => start.HasValue).Select(start => start!.Value).ToArray(), complete, duration, error); } }
+        public ArticleAudioStreamStatus Status { get { lock (gate) return new(starts.TakeWhile(start => start.HasValue).Select(start => start!.Value).ToArray(), complete, duration, error, errorCode); } }
         public void Append(byte[] bytes)
         {
             lock (gate)
@@ -152,6 +154,6 @@ public sealed class ArticleAudioStreamService
                 duration = elapsed; complete = true;
             }
         }
-        public void Fail(string message) { lock (gate) { error = message; audio?.Dispose(); audio = null; } }
+        public void Fail(string message, string? code) { lock (gate) { error = message; errorCode = code; audio?.Dispose(); audio = null; } }
     }
 }

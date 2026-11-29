@@ -39,6 +39,13 @@ internal static class ArticleAudioStreamChecks
         try { await cancelling; throw new Exception("Streaming ignored cancellation."); } catch (OperationCanceledException) { }
         Assert(cancelled.Status.Error is not null && !cancelled.Status.Complete && cancelled.Recording is null && !cancelled.Running,
             "A cancelled partial stream was offered as a complete recording.");
+        var exhausted = await service.CreateAsync("quota-owner", request, CancellationToken.None);
+        synth.QuotaReached = true;
+        try { await service.WriteAsync(exhausted, Stream.Null, CancellationToken.None); throw new Exception("A quota failure was lost."); }
+        catch (HeadlineAudioUnavailableException exception) when (exception.Code == "quota") { }
+        Assert(exhausted.Status is { Code: "quota", Complete: false, Error: not null } && exhausted.Recording is null,
+            "The player did not receive the quota failure from a started stream.");
+        synth.QuotaReached = false;
         synth.Reset(); synth.Release.SetResult();
         var longRequest = new HeadlineAudioRequest(Enumerable.Range(0, 32).Select(index => $"{index}: " + new string('a', 700)).ToArray(), 3);
         var longSession = await service.CreateAsync("long-owner", longRequest, CancellationToken.None);
@@ -79,9 +86,11 @@ internal static class ArticleAudioStreamChecks
         internal readonly List<string> Voices = [], Texts = [];
         internal readonly List<int> BatchSizes = [];
         internal int LargestCharacters;
+        internal bool QuotaReached;
         internal void Reset() { FirstBytes = new(TaskCreationOptions.RunContinuationsAsynchronously); Release = new(TaskCreationOptions.RunContinuationsAsynchronously); }
         public async Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token)
         {
+            if (QuotaReached) throw new HeadlineAudioUnavailableException("quota", "Speech allowance reached.");
             XNamespace ns = "http://www.w3.org/2001/10/synthesis";
             var voices = XDocument.Parse(ssml).Root!.Elements(ns + "voice").ToArray();
             BatchSizes.Add(voices.Length);

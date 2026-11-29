@@ -18,8 +18,18 @@ internal interface IAzureSpeechStreamer
 
 internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> options) : IAzureSpeechSynthesizer, IAzureSpeechStreamer
 {
+    private long quotaRetryAt;
+    private static HeadlineAudioUnavailableException QuotaFailure() =>
+        new("quota", "Azure's Speech allowance or request limit has been reached. Wait a minute and try again, or use Browser voice.");
+
+    private void CheckQuota()
+    {
+        if (Environment.TickCount64 < Interlocked.Read(ref quotaRetryAt)) throw QuotaFailure();
+    }
+
     public async Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token)
     {
+        CheckQuota();
         var settings = options.Value;
         settings.Validate();
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
@@ -71,6 +81,7 @@ internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> option
 
     public async Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken cancellationToken)
     {
+        CheckQuota();
         var settings = options.Value;
         settings.Validate();
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
@@ -84,16 +95,21 @@ internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> option
         return new AzureSpeechBatch(result.AudioData, bookmarks);
     }
 
-    private static void EnsureCompleted(SpeechSynthesisResult result)
+    private void EnsureCompleted(SpeechSynthesisResult result)
     {
         if (result.Reason != ResultReason.SynthesizingAudioCompleted)
         {
             var details = SpeechSynthesisCancellationDetails.FromResult(result);
             // Azure error details can contain request data. Return only a safe diagnosis.
+            if (details.ErrorCode == CancellationErrorCode.TooManyRequests ||
+                details.ErrorDetails?.Contains("quota", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                Interlocked.Exchange(ref quotaRetryAt, Environment.TickCount64 + 60_000);
+                throw QuotaFailure();
+            }
             throw details.ErrorCode switch
             {
                 CancellationErrorCode.AuthenticationFailure => new HeadlineAudioUnavailableException("authentication", "Azure rejected the Speech key or region. Check the server Speech configuration."),
-                CancellationErrorCode.TooManyRequests => new HeadlineAudioUnavailableException("quota", "Azure's Speech allowance or request limit has been reached. Wait a minute and try again, or use Browser voice."),
                 _ => new HeadlineAudioUnavailableException("azure", "Azure could not prepare this recording. Please try again or use Browser voice."),
             };
         }

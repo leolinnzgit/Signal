@@ -112,8 +112,11 @@ For local development, use .NET user secrets rather than putting keys in source.
 New clips are grouped into SSML requests (at most 4,000 characters and 50 voices),
 with bookmarks to preserve exact speech boundaries. Repeated clips are reused
 from the bounded, seven-day server cache; screen gaps are assembled locally.
-Azure errors and quota exhaustion show a clear message and let the user choose
-Browser voice. They do not silently switch to Windows narration. The free tier
+If recording is unavailable, the reader switches to Browser voice and reads the
+selected article or summary. Phones may ask you to tap **Play**. Following a
+quota response, new stories in the same tab use Browser voice for one minute
+before Signal tries recorded narration again. **Read full news aloud** also uses
+browser voice directly when opened from a browser-voice headline briefing. The free tier
 also has a 20-requests-per-minute limit. Azure synthesis sends the text to Microsoft;
 playing a cached recording does not require a new synthesis request.
 

@@ -10,9 +10,10 @@ import type { FollowedArticle } from "./NewsDashboard";
 import ScreenOffAudioPlayer, { type ScreenOffAudioControls } from "./ScreenOffAudioPlayer";
 import BriefingMarketPrice from "./BriefingMarketPrice";
 import { useBriefingMarketQuote } from "./useBriefingMarketQuote";
-import { BRIEFING_COMPLETE_MESSAGE } from "./headline-audio";
+import { BRIEFING_COMPLETE_MESSAGE, speechQuotaLimited } from "./headline-audio";
 import { listeningSpeech } from "./listening-break";
 import {
+  browserSpeechRequiresTap,
   createHeadlinePlayback,
   DEVICE_DEFAULT_SPEECH_VOICE,
   findPreferredHeadlineVoice,
@@ -37,7 +38,7 @@ type HeadlinePlayerProps = {
   onRestore: () => void;
   onArticleRead: (article: FollowedArticle) => void;
   onOpenArticle: (article: FollowedArticle) => void;
-  onListenArticle: (article: FollowedArticle) => void;
+  onListenArticle: (article: FollowedArticle, mode?: "browser" | "recorded") => void;
   onClose: () => void;
   onToggleBookmark?: (article: FollowedArticle) => Promise<boolean>;
   bookmarkingUrls?: ReadonlySet<string>;
@@ -46,13 +47,14 @@ type HeadlinePlayerProps = {
 
 export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides = {}, startWithScreenOffAudio = false, randomized = false, suspended = false, minimized = false, onMinimize, onRestore, onArticleRead, onOpenArticle, onListenArticle, onClose, onToggleBookmark, bookmarkingUrls, onHandBookmark }: HeadlinePlayerProps) {
   const [index, setIndex] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [paused, setPaused] = useState(() => startWithScreenOffAudio && speechQuotaLimited()
+    && browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
   const [seconds, setSeconds] = useState(6);
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [speechSupported] = useState(() => "speechSynthesis" in window && "SpeechSynthesisUtterance" in window);
   const [readAloud, setReadAloud] = useState(speechSupported);
   const [speechError, setSpeechError] = useState(false);
-  const [screenOffAudio, setScreenOffAudio] = useState(startWithScreenOffAudio);
+  const [screenOffAudio, setScreenOffAudio] = useState(() => startWithScreenOffAudio && !(speechSupported && speechQuotaLimited()));
   const [screenOffPaused, setScreenOffPaused] = useState(true);
   const [fullscreen, setFullscreen] = useState(() => !!document.fullscreenElement);
   const [expanded, setExpanded] = useState(false);
@@ -64,7 +66,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
     catch { return normalizeHeadlineSpeechPreferences(null); }
   });
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>(() => speechSupported ? window.speechSynthesis.getVoices() : []);
-  const [voicesReady, setVoicesReady] = useState(!speechSupported);
+  const [voicesReady, setVoicesReady] = useState(!speechSupported || voices.length > 0);
   const playback = useRef<ReturnType<typeof createHeadlinePlayback> | null>(null);
   const dialog = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -89,6 +91,14 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
     screenOffControls.current?.pause();
     playback.current?.setPaused(true);
     setPaused(true);
+  }
+
+  function toggleBrowserPlayback() {
+    if (paused) {
+      // Resume inside the tap on browsers that require activation for speech.
+      playback.current?.setPaused(false);
+      setPaused(false);
+    } else pausePlayback();
   }
 
   function renderBookmarkAction(story: FollowedArticle): ReactNode {
@@ -150,7 +160,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   useEffect(() => {
     if (!speechSupported) return;
     const synth = window.speechSynthesis;
-    const updateVoices = () => setVoices(synth.getVoices());
+    const updateVoices = () => { const next = synth.getVoices(); setVoices(next); if (next.length) setVoicesReady(true); };
     synth.addEventListener("voiceschanged", updateVoices);
     // Give asynchronously loaded browser voices a chance to arrive before choosing.
     const timeout = window.setTimeout(() => { updateVoices(); setVoicesReady(true); }, 500);
@@ -198,7 +208,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   useEffect(() => {
     playback.current?.setPaused(shouldPauseHeadlinePlayback({ paused, pageVisible, readAloud, voicesReady }));
     playback.current?.setSeconds(seconds);
-  }, [completed, index, preferredVoiceId, readAloud, seconds, speechPreferences.rate, paused, pageVisible, title, voicesReady, suspended]);
+  }, [completed, index, preferredVoiceId, readAloud, seconds, speechPreferences.rate, paused, pageVisible, title, voicesReady, suspended, screenOffAudio]);
 
   useEffect(() => {
     const updateVisibility = () => setPageVisible(!document.hidden);
@@ -297,7 +307,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
     playing={miniPlaying}
     onTogglePlayback={() => {
       if (screenOffAudio) screenOffControls.current?.toggle();
-      else setPaused((current) => !current);
+      else toggleBrowserPlayback();
     }}
     onRestore={onRestore}
     onClose={onClose}
@@ -316,6 +326,12 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
         onArticleRead={(item) => { if (!readUrls.current.has(item.url)) { readUrls.current.add(item.url); onArticleRead(item); } }}
         onIndexChange={setIndex} onOpenArticle={onOpenArticle} onListenArticle={onListenArticle} onClose={onClose}
         renderBookmarkAction={renderBookmarkAction}
+        onUnavailable={speechSupported ? (resume) => {
+          setReadAloud(true);
+          setSpeechError(false);
+          setPaused(!resume || browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
+          setScreenOffAudio(false);
+        } : undefined}
         onExit={() => { pausePlayback(); setScreenOffAudio(false); }} />
     </section></>, document.body,
   );
@@ -353,7 +369,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
             <p className="headline-player-source">{article.source}</p>
             <div className="headline-player-story-actions">
               <button type="button" onClick={() => onOpenArticle(article)}>Read article</button>
-              <button type="button" onClick={() => onListenArticle(article)}>Read full news aloud</button>
+              <button type="button" onClick={() => onListenArticle(article, speechSupported ? "browser" : "recorded")}>Read full news aloud</button>
               <a href={article.url} target="_blank" rel="noreferrer" onClick={pausePlayback}>Open original <span aria-hidden="true">&#8599;</span></a>
               {renderBookmarkAction(article)}
             </div>
@@ -437,7 +453,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
       </div>
       {!completed && <div className="headline-player-transport" role="group" aria-label="Headline playback controls">
         <button type="button" disabled={index === 0} onClick={() => setIndex((current) => current - 1)} aria-label="Previous headline" title="Previous (←)">&#8592;</button>
-        <button type="button" className="headline-player-toggle" onClick={() => setPaused((current) => !current)} aria-label={paused ? "Resume headline playback" : "Pause headline playback"}>{paused ? "Resume" : "Pause"}</button>
+        <button type="button" className="headline-player-toggle" onClick={toggleBrowserPlayback} aria-label={paused ? "Resume headline playback" : "Pause headline playback"}>{paused ? "Resume" : "Pause"}</button>
         <button type="button" onClick={() => setIndex((current) => current + 1)} aria-label={index === articles.length - 1 ? "Finish headline playback" : "Next headline"} title="Next (→)">&#8594;</button>
       </div>}
     </section></>,

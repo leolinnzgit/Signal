@@ -26,6 +26,7 @@ try {
     }[device];
     const page = await browser.newPage({ userAgent, hasTouch: mobile, viewport: { width: 390, height: 844 } });
     page.setDefaultTimeout(15000);
+    page.setDefaultNavigationTimeout(60000);
     const errors = [];
     page.on("pageerror", error => { errors.push(error.message); console.error(error.message); });
     await page.addInitScript(({ mobile, device }) => {
@@ -117,6 +118,43 @@ try {
     assert.equal(fallbackCall.voice, undefined, "Compatibility mode lets the system choose its voice");
     assert.equal(fallbackCall.inGesture, true);
     assert.equal(await page.getByRole("alert").count(), 0);
+    if (device === "desktop" || device === "iphone") {
+      const streaming = device === "desktop";
+      let preparations = 0;
+      const quota = { error: "Speech allowance reached", code: "quota" };
+      const url = "/api/article-audio-stream/" + "a".repeat(32);
+      await page.route("**/api/headline-audio/voices", route => route.fulfill({
+        json: [], headers: { "X-Signal-Article-Streaming": String(streaming) },
+      }));
+      await page.route("**/api/auth/csrf", route => route.fulfill({ json: { token: "test" } }));
+      await page.route("**/api/headline-audio", route => {
+        preparations++;
+        return route.fulfill({ status: 503, json: quota });
+      });
+      await page.route("**/api/article-audio-stream", route => {
+        preparations++;
+        return route.fulfill({ json: { url, statusUrl: url + "/status" } });
+      });
+      await page.route("**" + url, route => route.fulfill({ status: 503, json: quota }));
+      await page.route("**" + url + "/status", route => route.fulfill({
+        json: { ...quota, complete: false, starts: [], duration: 0 },
+      }));
+      await page.goto("http://127.0.0.1:3014/speech-test?fallback");
+      await page.getByText("Recorded audio is unavailable. Using browser voice.").waitFor();
+      for (const story of [1, 2]) {
+        if (story === 2) await page.getByRole("button", { name: "Next story" }).click();
+        if (mobile) await page.getByRole("button", { name: "Play", exact: true }).click();
+        await page.getByText("Reading article. Section 1 of 3.").waitFor();
+        for (const part of [2, 3]) {
+          await page.evaluate(() => { window.speechSynthesis.speaking = false; window.activeUtterance.onend(); });
+          await page.getByText(`Reading article. Section ${part} of 3.`).waitFor();
+        }
+        assert.deepEqual(await page.evaluate(() => window.speechCalls.slice(-3).map(call => call.text)),
+          [`Article ${story}.`, "The full opening paragraph.", "The last paragraph is included."]);
+      }
+      assert.equal(preparations, 1, "The next story should skip the exhausted provider");
+      console.log(`PASS ${device}: quota fallback reads both full stories with one recording attempt`);
+    }
     assert.deepEqual(errors, []);
     console.log(`PASS ${device}: start with unloaded voices, automatic sections, error retry, replay, Android resume and device-default recovery`);
     await page.close();

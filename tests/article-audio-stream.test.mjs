@@ -4,12 +4,14 @@ import { runInNewContext } from "node:vm";
 import test from "node:test";
 import ts from "typescript";
 
+const { RecordingUnavailableError } = await import("../app/headline-audio.ts");
+
 function harness(responder) {
   const tasks = new Map(); let sequence = 0;
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const exports = {};
   const requests = [];
-  runInNewContext(code, { exports, require: () => ({ normalizeReadingVoices: (voices) => ({ en: voices.en ?? "", zh: voices.zh ?? "" }) }),
+  runInNewContext(code, { exports, Error, require: () => ({ RecordingUnavailableError, normalizeReadingVoices: (voices) => ({ en: voices.en ?? "", zh: voices.zh ?? "" }) }),
     setTimeout(callback) { tasks.set(++sequence, callback); return sequence; }, clearTimeout(id) { tasks.delete(id); },
   });
   return { open: exports.openArticleAudioStream, requests, tasks,
@@ -74,7 +76,7 @@ test("streaming rejects foreign playback URLs and stops on server synthesis erro
   await assert.rejects(invalid.open(["Invalid"], "en", {}, new AbortController().signal, () => {}, invalid.fetch), /could not be opened/);
   const reports = [];
   const denied = harness((path) => path === "/api/auth/csrf" ? reply({ token: "csrf" }) : path === "/api/article-audio-stream"
-    ? reply({ url, statusUrl: `${url}/status` }) : reply({ starts: [], complete: false, duration: 0, error: "Azure request limit reached." }));
+    ? reply({ url, statusUrl: `${url}/status` }) : reply({ starts: [], complete: false, duration: 0, code: "quota", error: "Azure request limit reached." }));
   await denied.open(["Error"], "en", {}, new AbortController().signal, (status) => reports.push(status), denied.fetch);
-  await denied.tick(); assert.match(reports.at(-1).error, /request limit/); assert.equal(denied.tasks.size, 0);
+  await denied.tick(); assert.equal(reports.at(-1).code, "quota"); assert.match(reports.at(-1).error, /request limit/); assert.equal(denied.tasks.size, 0);
 });

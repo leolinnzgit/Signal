@@ -13,14 +13,15 @@ import {
   rankHeadlineVoices, selectHeadlineVoice, browserSpeechRequiresTap, browserSpeechErrorMessage, DEVICE_DEFAULT_SPEECH_VOICE,
 } from "./headline-playback";
 
-export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackComplete, title, source, paragraphs, storyUrl, storyImageUrl, progressParts, progressOffset, onTransferLockChange, autoPrepare = false, summaryOnly = false, onRecordedAudio, onReadingSectionChange, onPlaybackStateChange, narrationSections }: ArticleAudioPlayerProps & { onRecordedAudio?: () => void }) {
+export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackComplete, title, source, paragraphs, storyUrl, storyImageUrl, progressParts, progressOffset, onTransferLockChange, autoPrepare = false, summaryOnly = false, initialSection, onRecordedAudio, onReadingSectionChange, onPlaybackStateChange, narrationSections }: ArticleAudioPlayerProps & { initialSection?: ArticleNarrationSection; onRecordedAudio?: () => void }) {
   const sections = useMemo(() => {
     try { return narrationSections ?? articleNarrationSections(summaryOnly && paragraphs.length === 1 && paragraphs[0] === title ? "" : title, paragraphs, 240); }
     catch { return []; }
   }, [title, paragraphs, summaryOnly, narrationSections]);
   const parts = useMemo(() => sections.map((section) => section.text), [sections]);
   const shared = useSharedListeningReporter(summaryOnly || queueTransfer ? undefined : storyUrl, title, source, storyImageUrl, progressParts ?? parts, progressOffset);
-  const [index, setIndex] = useState(0);
+  const [index, setIndex] = useState(() => initialSection ? Math.max(0, sections.findIndex(section =>
+    section.paragraphIndex === initialSection.paragraphIndex && section.end > initialSection.start)) : 0);
   const [paused, setPaused] = useState(() => !autoPrepare || browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
   const [hasActivated, setHasActivated] = useState(() => autoPrepare && !browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
   const [started, setStarted] = useState(false);
@@ -34,7 +35,6 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     catch { return normalizeHeadlineSpeechPreferences(null); }
   });
   const [voices, setVoices] = useState(() => window.speechSynthesis.getVoices());
-  const [voicesReady, setVoicesReady] = useState(voices.length > 0);
   const playback = useRef<ReturnType<typeof createHeadlinePlayback> | null>(null);
   const transferLock = useRef(false);
   const [transferLocked, setTransferLocked] = useState(false);
@@ -55,11 +55,10 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     const update = () => {
       const next = synth.getVoices();
       setVoices(next);
-      if (next.length) setVoicesReady(true);
     };
     synth.addEventListener("voiceschanged", update);
-    const timer = window.setTimeout(() => { update(); setVoicesReady(true); }, 500);
-    return () => { window.clearTimeout(timer); synth.removeEventListener("voiceschanged", update); };
+    update();
+    return () => synth.removeEventListener("voiceschanged", update);
   }, []);
 
   useEffect(() => {
@@ -75,7 +74,7 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     disposePlayback();
     setStarted(false);
     const current = createHeadlinePlayback({
-      title: parts[part], seconds: 0, readAloud: true,
+      title: parts[part], seconds: 0, readAloud: true, speechPauseMs: 0,
       rate: settings.rate, preferredVoiceId: voice,
       onAdvance: () => setIndex(part + 1),
       onSpeechStart: () => { setStarted(true); setHasActivated(true); setReadingSection(sections[part]); },
@@ -116,8 +115,8 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
   // Reconcile automatic section changes without replacing a controller started by a tap.
   useEffect(() => {
     if (completed) { disposePlayback(); return; }
-    if (voicesReady) ensurePlayback()?.setPaused(paused);
-  }, [parts, index, completed, preferences.rate, preferredId, voicesReady, paused]);
+    ensurePlayback()?.setPaused(paused);
+  }, [parts, index, completed, preferences.rate, preferredId, paused]);
 
   useEffect(() => () => disposePlayback(), []);
   useEffect(() => () => onPlaybackStateChange?.(null), [onPlaybackStateChange]);
@@ -146,7 +145,6 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     setIndex(part);
     setPaused(false);
     // Do not wait for voiceschanged or a React effect: phones require speak in the tap handler.
-    setVoicesReady(true);
     ensurePlayback(part)?.setPaused(false);
   }
 
@@ -232,7 +230,6 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     setCopiedDetails(false);
     setHasActivated(true);
     setPaused(false);
-    setVoicesReady(true);
     ensurePlayback(part, settings)?.setPaused(false);
     if (completed) setIndex(0);
   }
@@ -280,7 +277,7 @@ export default function BrowserArticleAudioPlayer({ queueTransfer, onPlaybackCom
     </label>
     <div className="article-browser-progress">
       <progress aria-label="Reading progress" value={completed ? parts.length : index} max={Math.max(1, parts.length)} />
-      <p role="status">{!parts.length ? "No text available to read aloud." : completed ? "Finished reading." : !voicesReady && !paused ? "Preparing browser voice…" : paused ? `Tap Play to read${summaryOnly ? ` the ${readingScope}` : ""}. Section ${index + 1} of ${parts.length}.` : !started ? "Starting browser voice…" : `Reading ${readingScope}. Section ${index + 1} of ${parts.length}.`}</p>
+      <p role="status">{!parts.length ? "No text available to read aloud." : completed ? "Finished reading." : paused ? `Tap Play to read${summaryOnly ? ` the ${readingScope}` : ""}. Section ${index + 1} of ${parts.length}.` : !started ? "Starting browser voice…" : `Reading ${readingScope}. Section ${index + 1} of ${parts.length}.`}</p>
     </div>
     {error && <>
       <p role="alert">{error}</p>

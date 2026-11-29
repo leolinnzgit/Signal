@@ -1569,6 +1569,7 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
     setSuggestedTopics(getSuggestedTopics(preferences.topics));
   }, [preferences.topics, readerArticle]);
   const [readerMinimized, setReaderMinimized] = useState(false);
+  const [readerVoiceMode, setReaderVoiceMode] = useState<"browser" | "recorded">();
   const [readerAudioRequested, setReaderAudioRequested] = useState(false);
   const [readerTranslation, setReaderTranslation] = useState<ArticleTranslation | null>(null);
   const [readerReading, setReaderReading] = useState<{ section: ArticleNarrationSection | null; playing: boolean }>({ section: null, playing: false });
@@ -4419,7 +4420,8 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
     readerScrollBody.current?.scrollTo({ top: 0, behavior: "instant" });
   }
 
-  function openArticleReader(article: FollowedArticle, trigger: HTMLElement, listen = false, stayInSignal = false) {
+  function openArticleReader(article: FollowedArticle, trigger: HTMLElement, listen = false, stayInSignal = false, voiceMode?: "browser" | "recorded") {
+    setReaderVoiceMode(voiceMode);
     setMoreCoverageOpen(false);
     weatherAudio.stop();
     resetOpenCoverage();
@@ -7162,7 +7164,7 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                 <p>{readerContent.reason}</p>
                 <p>{readerArticle.summary ? "You can still listen to the headline and feed summary." : "You can still listen to the headline."}</p>
                 <ArticleAudioPlayer key={readerArticle.url} title={readerArticle.title} source={readerArticle.source}
-                  paragraphs={readerSummaryParagraphs} autoPrepare={readerAudioRequested} summaryOnly onReadingSectionChange={updateReaderReading} onPlaybackStateChange={updateReaderAudioControl} />
+                  paragraphs={readerSummaryParagraphs} autoPrepare={readerAudioRequested} defaultMode={readerVoiceMode} summaryOnly onReadingSectionChange={updateReaderReading} onPlaybackStateChange={updateReaderAudioControl} />
                 {readerSummaryParagraphs.map((paragraph, index) => <p key={index} className="article-reader-summary">
                   <ArticleReadingText text={paragraph} paragraphIndex={index} section={readerReading.section} />
                 </p>)}
@@ -7271,7 +7273,7 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                     title={readerTranslation.title} source={readerArticle.source} paragraphs={readerTranslation.paragraphs} storyUrl={readerArticle.url} storyImageUrl={readerArticle.imageUrl}
                     onReadingSectionChange={updateReaderReading} onPlaybackStateChange={updateReaderAudioControl} />
                     : <ArticleSummaryPlayer key={readerArticle.url} url={readerArticle.url} title={readerArticle.title} source={readerArticle.source}
-                      paragraphs={readerContent.article.paragraphs} storyImageUrl={readerArticle.imageUrl} autoPrepare={readerAudioRequested} onReadingSectionChange={updateReaderReading} onPlaybackStateChange={updateReaderAudioControl} />}
+                      paragraphs={readerContent.article.paragraphs} storyImageUrl={readerArticle.imageUrl} autoPrepare={readerAudioRequested} defaultMode={readerVoiceMode} onReadingSectionChange={updateReaderReading} onPlaybackStateChange={updateReaderAudioControl} />}
                   {readerArticle.imageUrl && (
                     <figure className="article-reader-figure">
                       <SmartFocalImage
@@ -7497,8 +7499,8 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
           onOpenArticle={(article) => {
             openArticleReader(article, document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
           }}
-          onListenArticle={(article) => {
-            openArticleReader(article, document.activeElement instanceof HTMLElement ? document.activeElement : document.body, true);
+          onListenArticle={(article, mode) => {
+            openArticleReader(article, document.activeElement instanceof HTMLElement ? document.activeElement : document.body, true, false, mode);
           }}
           onClose={closeHeadlinePlayer}
           onToggleBookmark={articleStore ? toggleBookmark : undefined}

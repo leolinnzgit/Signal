@@ -120,7 +120,7 @@ export function headlineSpeechLanguage(title: string, preferredLanguage: string)
 }
 
 export function createHeadlinePlayback(
-  options: { title: string; seconds: number; readAloud: boolean; preferredVoiceId?: string; rate?: number; onAdvance: () => void; onSpeechError: (reason: string) => void; onSpeechStart?: () => void },
+  options: { title: string; seconds: number; speechPauseMs?: number; readAloud: boolean; preferredVoiceId?: string; rate?: number; onAdvance: () => void; onSpeechError: (reason: string) => void; onSpeechStart?: () => void },
   runtime: HeadlinePlaybackRuntime,
 ) {
   let paused = true;
@@ -153,7 +153,7 @@ export function createHeadlinePlayback(
   }
 
   function advanceAt() {
-    return Math.max(displayDuration, speechEndedAt === undefined ? 0 : speechEndedAt + HEADLINE_SPEECH_PAUSE_MS);
+    return Math.max(displayDuration, speechEndedAt === undefined ? 0 : speechEndedAt + (options.speechPauseMs ?? HEADLINE_SPEECH_PAUSE_MS));
   }
 
   function scheduleAdvance() {

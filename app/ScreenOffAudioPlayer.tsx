@@ -3,7 +3,7 @@
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { useHandGestureTarget } from "./hand-gesture-actions";
 import type { FollowedArticle } from "./NewsDashboard";
-import { audioHeadlineIndex, briefingNarrationTitles, preparedAudioCache, prepareHeadlineAudio, type PreparedHeadlineAudio, type ReadingVoicePreferences } from "./headline-audio";
+import { RecordingUnavailableError, audioHeadlineIndex, briefingNarrationTitles, preparedAudioCache, prepareHeadlineAudio, type PreparedHeadlineAudio, type ReadingVoicePreferences } from "./headline-audio";
 import ReadingVoiceSelector, { useReadingVoices } from "./ReadingVoiceSelector";
 import BriefingMarketPrice from "./BriefingMarketPrice";
 import type { MarketQuote } from "./market-quote";
@@ -28,10 +28,11 @@ type Props = {
   renderBookmarkAction: (article: FollowedArticle) => ReactNode;
   onClose: () => void;
   onExit: () => void;
+  onUnavailable?: (resume: boolean) => void;
   onPausedChange?: (paused: boolean) => void;
 };
 
-export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenControl, articles, marketQuote, initialIndex, suspended = false, seconds, rate, onRateChange, onArticleRead, onIndexChange, onOpenArticle, onListenArticle, renderBookmarkAction, onClose, onExit, onPausedChange }: Props) {
+export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenControl, articles, marketQuote, initialIndex, suspended = false, seconds, rate, onRateChange, onArticleRead, onIndexChange, onOpenArticle, onListenArticle, renderBookmarkAction, onClose, onExit, onUnavailable, onPausedChange }: Props) {
   const [track, setTrack] = useState<{ url: string; streaming: boolean } | null>(null);
   const [starts, setStarts] = useState<number[]>([]);
   const [streamComplete, setStreamComplete] = useState(false);
@@ -55,6 +56,7 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   const completed = index >= articles.length;
   const article = articles[index];
   const readingVoices = useReadingVoices();
+  const playbackRequested = useRef(true);
   // Bookmark updates change article metadata without changing the narration.
   const narrationKey = useMemo(() => JSON.stringify(articles.map((item) => item.title)), [articles]);
 
@@ -74,6 +76,12 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
     setPaused(true);
     positionRestored.current = false;
     setPreparedCount(0);
+    function handleFailure(reason: unknown, message: string) {
+      if (abort.signal.aborted) return;
+      if (reason instanceof RecordingUnavailableError && onUnavailable) {
+        onUnavailable(playbackRequested.current);
+      } else setError(reason instanceof Error ? reason.message : message);
+    }
     const useRecording = (prepared: PreparedHeadlineAudio) => {
         if (abort.signal.aborted) return;
         resumeTime.current = restorePosition.current ? preparedAudioCache.position(recordingKey.current) ?? null : null;
@@ -95,21 +103,21 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
         setPreparedCount(Math.min(status.starts.length, headlineTitles.length));
         setStreamComplete(status.complete);
         if (status.error) {
+          handleFailure(new RecordingUnavailableError(status.error, status.code), status.error);
           audio.current?.pause();
-          setError(status.error);
           setPaused(true);
         }
       }, undefined, seconds).then((streamUrl) => {
         if (!abort.signal.aborted) setTrack({ url: streamUrl, streaming: true });
       }).catch((reason: unknown) => {
-        if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : "The audio stream could not be opened.");
+        handleFailure(reason, "The audio stream could not be opened.");
       });
     }
     else void prepareHeadlineAudio(titles, seconds, navigator.language, abort.signal, undefined,
       (prepared) => { if (!abort.signal.aborted) setPreparedCount(Math.min(prepared, headlineTitles.length)); }, 15_000, readingVoices.preferences)
       .then(useRecording)
       .catch((reason: unknown) => {
-        if (!abort.signal.aborted) setError(reason instanceof Error ? reason.message : "Audio could not be prepared.");
+        handleFailure(reason, "Audio could not be prepared.");
       });
     return () => { abort.abort(); if (url) URL.revokeObjectURL(url); };
   }, [narrationKey, seconds, preparationAttempt, readingVoices.loading, readingVoices.preferences.en, readingVoices.preferences.zh, readingVoices.streaming, useStream]);
@@ -175,8 +183,19 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   useEffect(() => { onPausedChange?.(paused); }, [paused, onPausedChange]);
   useEffect(() => () => onPausedChange?.(true), [onPausedChange]);
 
-  function pause() { autoPlayPending.current = false; audio.current?.pause(); setPaused(true); }
-  function retry() { autoPlayPending.current = true; setPreparationAttempt((attempt) => attempt + 1); }
+  useEffect(() => {
+    if (streamComplete && audio.current?.ended) finishBriefing();
+  }, [streamComplete]);
+
+  function finishBriefing() {
+    syncPosition();
+    setIndex(articles.length);
+    onIndexChange(articles.length);
+    setPaused(true);
+  }
+
+  function pause() { playbackRequested.current = false; autoPlayPending.current = false; audio.current?.pause(); setPaused(true); }
+  function retry() { playbackRequested.current = true; autoPlayPending.current = true; setPreparationAttempt((attempt) => attempt + 1); }
   function toggle() {
     const element = audio.current;
     if (!element || !track) return;
@@ -220,7 +239,7 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
       for (let heard = first; heard <= next && heard < articles.length; heard++) onArticleRead(articles[heard]);
     }
     lastIndex.current = next;
-    const displayedIndex = audio.current.ended ? articles.length : next;
+    const displayedIndex = audio.current.ended && (!track.streaming || streamComplete) ? articles.length : next;
     setIndex(displayedIndex);
     onIndexChange(displayedIndex);
     if (!suspended && "mediaSession" in navigator && navigator.mediaSession.setPositionState && Number.isFinite(audio.current.duration)) {
@@ -316,9 +335,13 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
         <p>{paused ? "Tap Play if playback has not started. You can turn off the screen while listening." : "You can turn off the screen. Your phone’s media controls can pause or resume the briefing."}</p>
         <audio ref={audio} src={track.url} controls preload="auto" aria-label="Screen-off audio briefing"
           onLoadedMetadata={updateBuffer} onCanPlay={updateBuffer} onProgress={updateBuffer}
-          onPlay={() => { setPaused(false); setError(""); syncPosition(); }} onPause={() => setPaused(true)}
+          onPlay={() => { playbackRequested.current = true; setPaused(false); setError(""); syncPosition(); }}
+          onPause={event => {
+            if (!event.currentTarget.error && !event.currentTarget.ended) playbackRequested.current = false;
+            setPaused(true);
+          }}
           onTimeUpdate={() => syncPosition()} onSeeking={() => syncPosition(true)}
-          onEnded={() => { syncPosition(); setIndex(articles.length); onIndexChange(articles.length); setPaused(true); }}
+          onEnded={() => { if (!track.streaming || streamComplete) finishBriefing(); }}
           onError={() => { setError("The audio could not be played. Try again or prepare a recording instead."); setPaused(true); }} />
         {track.streaming && !streamComplete && !error && <p role="status">Streaming audio · {preparedCount} of {articles.length} headlines generated. Skip controls become available as audio arrives.</p>}
         {error && <><p role="alert">{error}</p><button type="button" onClick={retry}>Try again</button></>}

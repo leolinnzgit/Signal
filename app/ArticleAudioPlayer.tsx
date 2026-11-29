@@ -2,7 +2,7 @@
 import { useHandGestureTarget } from "./hand-gesture-actions";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { recordedArticleNarrationSections, prepareHeadlineAudio, audioHeadlineIndex, preparedAudioCache, prepareArticleAudio, type ArticleNarrationSection, type PreparedHeadlineAudio, type ReadingVoicePreferences } from "./headline-audio";
+import { speechQuotaLimited, RecordingUnavailableError, recordedArticleNarrationSections, prepareHeadlineAudio, audioHeadlineIndex, preparedAudioCache, prepareArticleAudio, type ArticleNarrationSection, type PreparedHeadlineAudio, type ReadingVoicePreferences } from "./headline-audio";
 import ReadingVoiceSelector, { useReadingVoices } from "./ReadingVoiceSelector";
 import BrowserArticleAudioPlayer from "./BrowserArticleAudioPlayer";
 import { openArticleAudioStream } from "./article-audio-stream";
@@ -34,7 +34,9 @@ export type ArticleAudioPlayerProps = { downloadedAudio?: PreparedHeadlineAudio;
 
 export default function ArticleAudioPlayer(props: ArticleAudioPlayerProps) {
   const [speechSupported] = useState(() => typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window);
-  const [mode, setMode] = useState(() => props.defaultMode ?? "recorded");
+  const [mode, setMode] = useState<"browser" | "recorded">(() =>
+    speechSupported && !props.downloadedAudio && speechQuotaLimited() ? "browser" : props.defaultMode ?? "recorded");
+  const [fallback, setFallback] = useState<{ section?: ArticleNarrationSection; play: boolean } | null>(null);
   const [transferLocked, setTransferLocked] = useState(false);
   useEffect(() => () => {
     props.onReadingSectionChange?.(null, false);
@@ -44,6 +46,7 @@ export default function ArticleAudioPlayer(props: ArticleAudioPlayerProps) {
     if (nextMode === mode) return;
     props.onReadingSectionChange?.(null, false);
     props.onPlaybackStateChange?.(null);
+    setFallback(null);
     setMode(nextMode);
   }
   function lockChange(locked: boolean) { setTransferLocked(locked); props.onTransferLockChange?.(locked); }
@@ -53,11 +56,16 @@ export default function ArticleAudioPlayer(props: ArticleAudioPlayerProps) {
       <button type="button" aria-pressed={mode === "browser"} disabled={!speechSupported || transferLocked} onClick={() => changeMode("browser")}>Browser voice</button>
       <button type="button" aria-pressed={mode === "recorded"} disabled={transferLocked} onClick={() => changeMode("recorded")}>Recorded audio</button>
     </div>
-    {mode === "browser" ? <BrowserArticleAudioPlayer {...props} onTransferLockChange={lockChange} onRecordedAudio={() => changeMode("recorded")} /> : <RecordedArticleAudioPlayer {...props} onTransferLockChange={lockChange} />}
+    {fallback && <p role="status">Recorded audio is unavailable. Using browser voice.</p>}
+    {mode === "browser" ? <BrowserArticleAudioPlayer {...props} autoPrepare={fallback?.play ?? props.autoPrepare} initialSection={fallback?.section} onTransferLockChange={lockChange} onRecordedAudio={() => changeMode("recorded")} /> : <RecordedArticleAudioPlayer {...props} onTransferLockChange={lockChange}
+      onUnavailable={speechSupported && !props.downloadedAudio ? (section, play) => {
+        setFallback({ section, play });
+        setMode("browser");
+      } : undefined} />}
   </div>;
 }
 
-function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlaybackComplete, title, source, paragraphs, storyUrl, storyImageUrl, progressParts, progressOffset, onTransferLockChange, autoPrepare = false, summaryOnly = false, onReadingSectionChange, onPlaybackStateChange, narrationSections, restoreCachedPosition = true }: ArticleAudioPlayerProps) {
+function RecordedArticleAudioPlayer({ onUnavailable, downloadedAudio, queueTransfer, onPlaybackComplete, title, source, paragraphs, storyUrl, storyImageUrl, progressParts, progressOffset, onTransferLockChange, autoPrepare = false, summaryOnly = false, onReadingSectionChange, onPlaybackStateChange, narrationSections, restoreCachedPosition = true }: ArticleAudioPlayerProps & { onUnavailable?: (section: ArticleNarrationSection | undefined, play: boolean) => void }) {
   const readingVoices = useReadingVoices(!downloadedAudio);
   const narrationTitle = summaryOnly && paragraphs.length === 1 && paragraphs[0] === title ? "" : title;
   const sections = useMemo(() => { try { return narrationSections ?? recordedArticleNarrationSections(narrationTitle, paragraphs); } catch { return []; } }, [narrationTitle, paragraphs, readingVoices.loading, narrationSections]);
@@ -79,6 +87,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
   const [streamComplete, setStreamComplete] = useState(false);
   const audio = useRef<HTMLAudioElement>(null);
   const preparation = useRef<AbortController | null>(null);
+  const audibleSection = useRef<ArticleNarrationSection | undefined>(undefined);
   const resumePart = useRef(0);
   const resumePlayback = useRef(autoPrepare);
   const resumeTime = useRef<number | null>(null);
@@ -119,6 +128,15 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
     setStreaming(false);
     setStreamComplete(false);
     restoredStreamPosition.current = false;
+    function handleFailure(reason: unknown, message: string) {
+      if (abort.signal.aborted) return;
+      if (reason instanceof RecordingUnavailableError && onUnavailable && !transferLock.current) {
+        onUnavailable(audibleSection.current, resumePlayback.current);
+        return;
+      }
+      setPreparing(false);
+      setError(reason instanceof Error ? reason.message : message);
+    }
     const useRecording = (recording: PreparedHeadlineAudio) => {
         if (abort.signal.aborted) return;
         resumeTime.current = restorePosition.current ? preparedAudioCache.position(recordingKey.current) ?? null : null;
@@ -144,6 +162,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
         complete = status.complete;
         if (status.complete && streamUrl) {
           const element = audio.current;
+          if (element?.ended) finishArticle();
           resumeTime.current = element?.ended ? 0 : element?.currentTime ?? 0;
           resumePlayback.current = !!element && !element.paused && !element.ended;
           restoredStreamPosition.current = false;
@@ -151,7 +170,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
         }
         if (status.error) {
           audio.current?.pause(); audio.current?.removeAttribute("src"); audio.current?.load();
-          setPlaying(false); setUrl(""); setError(status.error);
+          setPlaying(false); setUrl(""); handleFailure(new RecordingUnavailableError(status.error, status.code), status.error);
         }
       }).then((openedUrl) => {
         if (abort.signal.aborted) return;
@@ -159,7 +178,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
         setUrl(complete ? `${openedUrl}?ready=1` : openedUrl); setPreparing(false);
         setMessage("Tap Play to start listening while the rest is generated.");
       }).catch((reason: unknown) => {
-        if (!abort.signal.aborted) { setPreparing(false); setError(reason instanceof Error ? reason.message : "The audio stream could not be opened."); }
+        handleFailure(reason, "The audio stream could not be opened.");
       });
     }
     else void Promise.resolve().then(() => {
@@ -170,9 +189,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
     })
       .then(useRecording)
       .catch((reason: unknown) => {
-        if (abort.signal.aborted) return;
-        setPreparing(false);
-        setError(reason instanceof Error ? reason.message : "The full article audio could not be prepared.");
+        handleFailure(reason, "The full article audio could not be prepared.");
       });
     return () => {
       abort.abort();
@@ -247,6 +264,15 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = playing ? "playing" : "paused";
   }
 
+  function finishArticle() {
+    shared.complete();
+    onPlaybackComplete?.();
+    updatePlayback(false);
+    setReadingSection(null);
+    if (audio.current) syncClock(audio.current);
+    setMessage(summaryOnly ? "Finished reading the summary." : "Finished reading this article.");
+  }
+
   function updatePosition() {
     const element = audio.current;
     if (element) syncClock(element);
@@ -254,7 +280,8 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
     if (element) preparedAudioCache.savePosition(recordingKey.current, element.ended ? 0 : element.currentTime);
     if (element?.ended) setReadingSection(null);
     else if (element && starts.length && (!element.paused || readingSection)) {
-      setReadingSection(sections[audioHeadlineIndex(starts, element.currentTime)] ?? null);
+      audibleSection.current = sections[audioHeadlineIndex(starts, element.currentTime)];
+      setReadingSection(audibleSection.current ?? null);
     }
     if (!element || !Number.isFinite(element.duration) || !("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
     try { navigator.mediaSession.setPositionState({ duration: element.duration, position: Math.min(element.currentTime, element.duration), playbackRate: element.playbackRate }); }
@@ -263,6 +290,7 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
 
   function cancelPreparation() {
     preparation.current?.abort();
+    audibleSection.current = undefined;
     setAttempt(0);
     setPreparing(false);
     setMessage("");
@@ -366,9 +394,14 @@ function RecordedArticleAudioPlayer({ downloadedAudio, queueTransfer, onPlayback
           if (element) syncClock(element);
         }}
         onCanPlay={restoreStreamPosition} onProgress={restoreStreamPosition}
-        onPlay={() => { updatePlayback(true); updatePosition(); }} onPause={() => updatePlayback(false)}
+        onPlay={() => { resumePlayback.current = true; updatePlayback(true); updatePosition(); }}
+        onPause={() => {
+          const element = audio.current;
+          if (element && !element.error && !element.ended && element.getAttribute("src")) resumePlayback.current = false;
+          updatePlayback(false);
+        }}
         onTimeUpdate={updatePosition} onSeeking={updatePosition}
-        onEnded={() => { shared.complete(); onPlaybackComplete?.(); updatePlayback(false); setReadingSection(null); if (audio.current) syncClock(audio.current); setMessage(summaryOnly ? "Finished reading the summary." : "Finished reading this article."); }}
+        onEnded={() => { if (!streaming || streamComplete) finishArticle(); }}
         onError={() => { setError("The recording could not be played. Try preparing the audio again."); setPlaying(false); setReadingSection(null); setUrl(""); setClock({ currentSec: 0, durationSec: 0 }); }} />
       <div className="article-audio-meta">
         <label>Speaking speed <select value={rate} onChange={(event) => setRate(Number(event.target.value))}>{[0.8, 1, 1.1, 1.2].map((value) => <option key={value} value={value}>{value}×</option>)}</select></label>

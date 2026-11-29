@@ -6,7 +6,7 @@ import ts from "typescript";
 
 const source = await readFile(new URL("../app/headline-audio.ts", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { BRIEFING_COMPLETE_MESSAGE, briefingNarrationTitles, configureRecordedAudio, recordedArticleNarrationParts, preparedAudioCache, PreparedAudioCache, prepareHeadlineAudio, prepareArticleAudio, prepareReadingVoicePreview, articleNarrationParts, audioHeadlineIndex, preferScreenOffAudio, normalizeReadingVoices } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
+const { RecordingUnavailableError, BRIEFING_COMPLETE_MESSAGE, briefingNarrationTitles, configureRecordedAudio, recordedArticleNarrationParts, preparedAudioCache, PreparedAudioCache, prepareHeadlineAudio, prepareArticleAudio, prepareReadingVoicePreview, articleNarrationParts, audioHeadlineIndex, preferScreenOffAudio, normalizeReadingVoices } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString("base64")}`);
 const titles = ["English headline", "中文新聞"];
 const signal = new AbortController().signal;
 
@@ -44,7 +44,7 @@ test("browser briefings narrate completion with saved preferences and stop on cl
       "./ScreenOffAudioPlayer": { default: () => null },
       "./BriefingMarketPrice": { default: () => null },
       "./useBriefingMarketQuote": { useBriefingMarketQuote: () => null },
-      "./headline-audio": { BRIEFING_COMPLETE_MESSAGE },
+      "./headline-audio": { BRIEFING_COMPLETE_MESSAGE, speechQuotaLimited: () => false },
       "./listening-break": { listeningSpeech: () => ({}) },
       "./headline-playback": { ...playbackModule, createHeadlinePlayback(options) {
         calls.push(options);
@@ -76,7 +76,7 @@ test("browser briefings narrate completion with saved preferences and stop on cl
 
 // Replay the rendered player's media events without a browser or speech server.
 // Effects that fetch recordings are replaced with an already prepared track.
-async function recordedPlayerHarness({ lifecycle = false, announcement = false, streaming = false, articleCount = 4, suspended = false, blocked = false } = {}) {
+async function recordedPlayerHarness({ lifecycle = false, announcement = false, streaming = false, articleCount = 4, suspended = false, blocked = false, onUnavailable } = {}) {
   const playerSource = await readFile(new URL("../app/ScreenOffAudioPlayer.tsx", import.meta.url), "utf8");
   const playerCode = ts.transpileModule(playerSource, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
@@ -132,7 +132,7 @@ async function recordedPlayerHarness({ lifecycle = false, announcement = false, 
     "./hand-gesture-actions": { useHandGestureTarget(_priority, active, handler) { gesture = active ? handler : null; } },
     react,
     "react/jsx-runtime": { jsx, jsxs: jsx },
-    "./headline-audio": { audioHeadlineIndex, briefingNarrationTitles, preparedAudioCache: {
+    "./headline-audio": { RecordingUnavailableError, audioHeadlineIndex, briefingNarrationTitles, preparedAudioCache: {
       key: (...args) => preparedAudioCache.key(...args), get: () => undefined, position: () => undefined, savePosition() {},
     }, prepareHeadlineAudio: async () => { recordings++; return { blob: new Blob(), starts: [0, 6, 12, 18, 24] }; } },
     "./article-audio-stream": { openArticleAudioStream: async (parts, _language, _voices, _signal, onStatus) => {
@@ -143,7 +143,7 @@ async function recordedPlayerHarness({ lifecycle = false, announcement = false, 
     "./BriefingMarketPrice": { default: () => null },
   };
   const exports = {};
-  runInNewContext(playerCode, { exports, require: (name) => {
+  runInNewContext(playerCode, { exports, Error, require: (name) => {
     assert.ok(name in modules, `Unexpected player dependency: ${name}`);
     return modules[name];
   }, navigator: { userAgent: "Android", language: "en", mediaSession }, window: {}, AbortController,
@@ -156,7 +156,7 @@ async function recordedPlayerHarness({ lifecycle = false, announcement = false, 
       if (audio) return audio;
     }
   }
-  let props = { ref: controls, articles, initialIndex: 0, seconds: 6, rate: 1, suspended,
+  let props = { ref: controls, articles, initialIndex: 0, seconds: 6, rate: 1, suspended, onUnavailable,
     onArticleRead: (article) => heard.push(article.url), onIndexChange() {},
     renderBookmarkAction: () => null,
   };
@@ -267,6 +267,20 @@ test("blocked initial playback keeps the ready audio and asks for a Play tap", a
   assert.equal(player.events.src, "blob:briefing");
   assert.match(JSON.stringify(player.render()), /Your briefing is ready. Tap Play to start listening/);
   assert.equal(player.playCalls, 1, "A blocked attempt does not loop on rerender");
+});
+
+test("an exhausted briefing stream switches to browser speech with the current playback intent", async () => {
+  for (const resume of [true, false]) {
+    const requests = [];
+    const player = await recordedPlayerHarness({ lifecycle: true, streaming: true,
+      onUnavailable: (shouldResume) => requests.push(shouldResume),
+    });
+    if (!resume) player.controls.pause();
+    player.report({ starts: [0], complete: false, error: "Speech allowance reached", code: "quota" });
+    assert.deepEqual(requests, [resume]);
+    assert.equal(player.element.paused, true);
+    assert.equal(player.recordings, 0);
+  }
 });
 
 test("a failed briefing stream keeps a complete recording fallback available", async () => {

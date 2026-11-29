@@ -3,6 +3,22 @@ export type ReadingVoicePreferences = { en: string; zh: string };
 export const READING_VOICES_STORAGE_KEY = "signal.recorded-reading-voices.v1";
 export const BRIEFING_COMPLETE_MESSAGE = "All caught up. You've reached the end of your audio briefing.";
 
+let speechQuotaRetryAt = 0;
+
+export function speechQuotaLimited() {
+  return Date.now() < speechQuotaRetryAt;
+}
+
+export class RecordingUnavailableError extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+    // F0 also uses this response for short-lived request limits.
+    if (code === "quota") speechQuotaRetryAt = Date.now() + 60_000;
+  }
+}
+
 export function briefingNarrationTitles(titles: string[]) {
   return titles.length ? [...titles, BRIEFING_COMPLETE_MESSAGE] : [];
 }
@@ -294,8 +310,10 @@ async function prepareBatch(titles: string[], seconds: number, language: string,
     body: JSON.stringify({ titles, seconds, language, ...(voices && (voices.en || voices.zh) ? { voices } : {}) }),
   });
   if (!response.ok) {
-    const data = await response.json().catch(() => null) as { error?: string } | null;
-    throw new Error(data?.error || "Screen-off audio could not be prepared. Please try again.");
+    const data = await response.json().catch(() => null) as { error?: string; code?: string } | null;
+    const message = data?.error || "Screen-off audio could not be prepared. Please try again.";
+    if (response.status === 503 || response.status === 429) throw new RecordingUnavailableError(message, data?.code);
+    throw new Error(message);
   }
   let starts: unknown;
   try { starts = JSON.parse(response.headers.get("X-Signal-Headline-Starts") ?? "null"); }

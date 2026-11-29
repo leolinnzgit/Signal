@@ -1,6 +1,6 @@
-import { normalizeReadingVoices, type ReadingVoicePreferences } from "./headline-audio";
+import { normalizeReadingVoices, RecordingUnavailableError, type ReadingVoicePreferences } from "./headline-audio";
 
-export type ArticleAudioStreamStatus = { starts: number[]; complete: boolean; duration: number; error: string | null };
+export type ArticleAudioStreamStatus = { starts: number[]; complete: boolean; duration: number; error: string | null; code?: string };
 type Stream = { url: string; statusUrl: string; status?: ArticleAudioStreamStatus };
 const readyStreams = new Map<string, Stream>();
 
@@ -18,7 +18,7 @@ export async function openArticleAudioStream(parts: string[], language: string, 
       || !Number.isFinite(status.duration) || status.duration < 0 || (status.complete && status.starts.length !== parts.length)) {
       throw new Error("The audio stream returned incomplete timing. Try again.");
     }
-    if (status.error) throw new Error(status.error);
+    if (status.error) throw new RecordingUnavailableError(status.error, status.code);
     return status;
   };
   if (stream) {
@@ -35,8 +35,12 @@ export async function openArticleAudioStream(parts: string[], language: string, 
       headers: { "Content-Type": "application/json", "X-XSRF-TOKEN": token },
       body: JSON.stringify({ titles: parts, seconds, language, voices: normalizeReadingVoices(voices) }),
     });
-    const data = await response.json().catch(() => null) as Stream & { error?: string } | null;
-    if (!response.ok) throw new Error(data?.error || "Streaming audio is unavailable. Try again or prepare a recording.");
+    const data = await response.json().catch(() => null) as Stream & { error?: string; code?: string } | null;
+    if (!response.ok) {
+      const message = data?.error || "Streaming audio is unavailable. Try again or prepare a recording.";
+      if (response.status === 503 || response.status === 429) throw new RecordingUnavailableError(message, data?.code);
+      throw new Error(message);
+    }
     if (!data || !/^\/api\/article-audio-stream\/[a-f0-9]{32}$/u.test(data.url) || data.statusUrl !== `${data.url}/status`) {
       throw new Error("The audio stream could not be opened. Try again.");
     }
@@ -60,6 +64,7 @@ export async function openArticleAudioStream(parts: string[], language: string, 
     try { deliver(await readStatus(opened)); }
     catch (reason) {
       if (!signal.aborted) onStatus({ starts: opened.status?.starts ?? [], complete: false, duration: 0,
+        code: reason instanceof RecordingUnavailableError ? reason.code : undefined,
         error: reason instanceof Error ? reason.message : "The audio stream stopped. Try again." });
       signal.removeEventListener("abort", stop);
     }

@@ -30,7 +30,7 @@ public sealed class ArticleAudioStreamController(
             return Ok(new { url = $"/api/article-audio-stream/{session.Id}", statusUrl = $"/api/article-audio-stream/{session.Id}/status", status = session.Status });
         }
         catch (ArgumentException exception) { return BadRequest(new { error = exception.Message }); }
-        catch (HeadlineAudioUnavailableException exception) { return StatusCode(503, new { error = exception.Message }); }
+        catch (HeadlineAudioUnavailableException exception) { return StatusCode(503, new { error = exception.Message, code = exception.Code }); }
     }
 
     [HttpGet("{id}/status")]
