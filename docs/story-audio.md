@@ -124,6 +124,11 @@ the secondary S0 key when Azure's STS endpoint confirms `403 Quota Exceeded`
 (with a bounded cooldown up to 1 hour before re-checking F0). Invalid primary
 keys (`401`) or transient throttling (`429`) do not fall back to S0.
 
+Paid S0 fallback usage is capped locally by `Speech:FallbackMonthlyCharacterLimit`
+(default `500000` characters per UTC month; set to `0` to disable S0 overflow
+completely). Usage is persisted in `App_Data/azure-speech-fallback-usage.json`
+and resets automatically at the start of each UTC month.
+
 New clips are grouped into SSML requests (at most 4,000 characters and 50 voices),
 with bookmarks to preserve exact speech boundaries. Repeated clips are reused
 from the bounded, seven-day server cache; screen gaps are assembled locally.

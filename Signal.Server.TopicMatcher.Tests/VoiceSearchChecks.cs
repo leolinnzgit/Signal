@@ -136,6 +136,27 @@ internal static class VoiceSearchChecks
             sttDeniedCreds);
         var deniedResult = await sttDeniedTranscriber.TranscribeWaveAsync(validWav, "en-NZ", CancellationToken.None);
         Require(!deniedResult.Available && sttDeniedHandler.S0SttCalls == 0, "STT fell back to S0 when STS returned 401 instead of 403.");
+
+        // 8. STT respects FallbackMonthlyCharacterLimit = 0 without calling S0
+        var zeroCapOpts = Options.Create(new AzureSpeechOptions
+        {
+            Provider = "Azure",
+            Key = f0Key,
+            Region = "eastus",
+            FallbackKey = s0Key,
+            FallbackMonthlyCharacterLimit = 0,
+        });
+        var zeroSttHandler = new FakeSttFallbackHandler(f0Key, s0Key, HttpStatusCode.Forbidden);
+        using var zeroSttClient = new HttpClient(zeroSttHandler);
+        var zeroSttCreds = new AzureSpeechCredentialProvider(zeroCapOpts, zeroSttClient);
+        var zeroSttTranscriber = new AzureSpeechTranscriber(
+            zeroCapOpts,
+            new DelegateHttpClientFactory(zeroSttClient),
+            NullLogger<AzureSpeechTranscriber>.Instance,
+            zeroSttCreds);
+        var zeroCapResult = await zeroSttTranscriber.TranscribeWaveAsync(validWav, "en-NZ", CancellationToken.None);
+        Require(!zeroCapResult.Available && zeroCapResult.Status == "QuotaExceeded" && zeroSttHandler.S0SttCalls == 0,
+            "STT called S0 despite FallbackMonthlyCharacterLimit = 0.");
     }
 
     private sealed class TestHttpClientFactory : IHttpClientFactory

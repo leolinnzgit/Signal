@@ -147,7 +147,11 @@ builder.Services.AddMemoryCache();
 builder.Services.Configure<AzureSpeechOptions>(builder.Configuration.GetSection(AzureSpeechOptions.SectionName));
 builder.Services.AddHttpClient(AzureSpeechCredentialProvider.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-builder.Services.AddSingleton<AzureSpeechCredentialProvider>();
+builder.Services.AddSingleton(service => new AzureSpeechCredentialProvider(
+    service.GetRequiredService<Microsoft.Extensions.Options.IOptions<AzureSpeechOptions>>(),
+    service.GetRequiredService<IHttpClientFactory>(),
+    service.GetRequiredService<ILogger<AzureSpeechCredentialProvider>>(),
+    Path.Combine(dataDirectory, "azure-speech-fallback-usage.json")));
 builder.Services.AddHttpClient(nameof(AzureSpeechAudioRenderer), client => client.Timeout = TimeSpan.FromSeconds(20))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<AzureSpeechSynthesizer>();

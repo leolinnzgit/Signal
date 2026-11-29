@@ -54,6 +54,12 @@ internal sealed class AzureSpeechSynthesizer : IAzureSpeechSynthesizer, IAzureSp
     public async Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token)
     {
         var credential = credentials.GetActiveCredential();
+        var billableCharacters = AzureSpeechCredentialProvider.CountBillableSsmlCharacters(ssml);
+        if (credential.IsFallback)
+        {
+            EnsureFallbackBudget(billableCharacters);
+        }
+
         var wroteAny = false;
 
         async Task TrackedWrite(byte[] chunk, CancellationToken cancellation)
@@ -73,6 +79,7 @@ internal sealed class AzureSpeechSynthesizer : IAzureSpeechSynthesizer, IAzureSp
                 var fallback = await credentials.TryGetFallbackAsync(credential, token);
                 if (fallback is not null)
                 {
+                    EnsureFallbackBudget(billableCharacters);
                     try
                     {
                         return await streamCore(fallback, ssml, TrackedWrite, bookmark, token);
@@ -91,6 +98,12 @@ internal sealed class AzureSpeechSynthesizer : IAzureSpeechSynthesizer, IAzureSp
     public async Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken cancellationToken)
     {
         var credential = credentials.GetActiveCredential();
+        var billableCharacters = AzureSpeechCredentialProvider.CountBillableSsmlCharacters(ssml);
+        if (credential.IsFallback)
+        {
+            EnsureFallbackBudget(billableCharacters);
+        }
+
         try
         {
             return await synthesizeCore(credential, ssml, cancellationToken);
@@ -102,6 +115,7 @@ internal sealed class AzureSpeechSynthesizer : IAzureSpeechSynthesizer, IAzureSp
                 var fallback = await credentials.TryGetFallbackAsync(credential, cancellationToken);
                 if (fallback is not null)
                 {
+                    EnsureFallbackBudget(billableCharacters);
                     try
                     {
                         return await synthesizeCore(fallback, ssml, cancellationToken);
@@ -114,6 +128,14 @@ internal sealed class AzureSpeechSynthesizer : IAzureSpeechSynthesizer, IAzureSp
             }
 
             throw ToUnavailableException(ex.ErrorCode);
+        }
+    }
+
+    private void EnsureFallbackBudget(long billableCharacters)
+    {
+        if (!credentials.TryReserveFallbackCharacters(billableCharacters))
+        {
+            throw new HeadlineAudioUnavailableException("quota", "The monthly paid Azure Speech fallback limit has been reached. Switch to Browser voice or wait for the monthly reset.");
         }
     }
 

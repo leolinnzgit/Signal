@@ -79,6 +79,9 @@ try {
             if ($configuration.Speech.PSObject.Properties['FallbackRegion'] -and -not [string]::IsNullOrWhiteSpace($configuration.Speech.FallbackRegion)) {
                 $speechSettings['FallbackRegion'] = $configuration.Speech.FallbackRegion
             }
+            if ($configuration.Speech.PSObject.Properties['FallbackMonthlyCharacterLimit']) {
+                $speechSettings['FallbackMonthlyCharacterLimit'] = [long]$configuration.Speech.FallbackMonthlyCharacterLimit
+            }
         }
         $configuration | Add-Member -NotePropertyName Speech -NotePropertyValue ([pscustomobject]$speechSettings) -Force
     }

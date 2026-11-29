@@ -11,6 +11,7 @@ public sealed class AzureSpeechOptions
     public string Region { get; set; } = "";
     public string FallbackKey { get; set; } = "";
     public string FallbackRegion { get; set; } = "";
+    public long FallbackMonthlyCharacterLimit { get; set; } = 500_000;
     public string EnglishVoice { get; set; } = "en-NZ-MollyNeural";
     public string ChineseVoice { get; set; } = "zh-TW-HsiaoChenNeural";
 
@@ -25,6 +26,8 @@ public sealed class AzureSpeechOptions
         if (HasFallback)
         {
             ValidateCredential(FallbackKey, EffectiveFallbackRegion);
+            if (FallbackMonthlyCharacterLimit < 0)
+                throw new HeadlineAudioUnavailableException("configuration", "Azure Speech fallback character limit cannot be negative.");
         }
     }
 

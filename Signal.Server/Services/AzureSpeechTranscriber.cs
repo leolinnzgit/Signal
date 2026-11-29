@@ -95,6 +95,12 @@ public sealed partial class AzureSpeechTranscriber(
         {
             var client = clients.CreateClient(HttpClientName);
             var credential = credentialProvider.GetActiveCredential();
+            var equivalentChars = AzureSpeechCredentialProvider.EstimateSttEquivalentCharacters(waveBytes.Length);
+            if (credential.IsFallback && !credentialProvider.TryReserveFallbackCharacters(equivalentChars))
+            {
+                return VoiceTranscriptionResult.Unavailable("Monthly fallback speech limit reached.", "QuotaExceeded");
+            }
+
             var response = await SendSttAsync(client, credential, waveBytes, lang, token);
             try
             {
@@ -105,6 +111,10 @@ public sealed partial class AzureSpeechTranscriber(
                     var fallback = await credentialProvider.TryGetFallbackAsync(credential, token);
                     if (fallback is not null)
                     {
+                        if (!credentialProvider.TryReserveFallbackCharacters(equivalentChars))
+                        {
+                            return VoiceTranscriptionResult.Unavailable("Monthly fallback speech limit reached.", "QuotaExceeded");
+                        }
                         response.Dispose();
                         response = await SendSttAsync(client, fallback, waveBytes, lang, token);
                     }
