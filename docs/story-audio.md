@@ -144,9 +144,11 @@ must be checked after entering a real resource key.
 
 ## Prepare audio when news arrives
 
-With Azure (the primary speech provider) enabled, newly saved news
-automatically queues background recordings. Azure preparation is enabled by
-default without changing the production key, region, or voice settings.
+Background audio preparation (`Speech:Prewarm`) defaults to **`false`** so Signal
+does not automatically synthesize unread articles in the background (which can
+quickly exhaust the F0 free allowance). Set `Speech:Prewarm` to `true` to opt in.
+Even when enabled, background preparation **never** uses `Speech:FallbackKey`
+(paid S0 overflow) and automatically pauses whenever F0 quota is exhausted.
 Headlines are prepared first; Signal then extracts each readable full article and
 prepares the same parts used by Listen (up to 900 characters). The briefing's
 closing announcement is also cached. When extraction is
@@ -176,8 +178,8 @@ repeated saves, and discards older pending work when full. Restarting Signal
 restores up to 128 recent stories seen in the last day. An article can still show
 preparation progress if its background job has not finished, its cache expired,
 or the user selects another voice. Background preparation requires the server to
-remain running. Azure uses the configured cloud Speech resource.
+remain running and only uses the primary Speech resource (never `FallbackKey`).
 
-Set `Speech:Prewarm` to `false` to disable Azure automatic preparation. Private
+Set `Speech:Prewarm` to `true` to enable Azure automatic preparation (or `false` to disable it). Private
 progress counters are saved in `App_Data/article-audio-preparation.json`; article
 text and URLs are excluded from that status file.

@@ -68,7 +68,7 @@ internal static class ArticleAudioPreparationChecks
             using var client = new HttpClient(new ReaderHandler());
             using var memory = new MemoryCache(new MemoryCacheOptions());
             var reader = new ArticleReaderService(client, memory, NullLogger<ArticleReaderService>.Instance);
-            var azureSettings = Options.Create(new AzureSpeechOptions { Provider = "Azure", Key = "test-key-for-background-preparation", Region = "eastus" });
+            var azureSettings = Options.Create(new AzureSpeechOptions { Provider = "Azure", Prewarm = true, Key = "test-key-for-background-preparation", Region = "eastus" });
             var cloud = new RecordingAzureSynth();
             var azure = new AzureSpeechAudioRenderer(azureSettings, client, cloud, Path.Combine(root, "Azure"));
             var audio = new HeadlineAudioService(azure);

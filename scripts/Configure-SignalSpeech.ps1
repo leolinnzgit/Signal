@@ -70,6 +70,9 @@ try {
             ChineseVoice = $ChineseVoice
         }
         if ($configuration.Speech) {
+            if ($configuration.Speech.PSObject.Properties['Prewarm']) {
+                $speechSettings['Prewarm'] = [bool]$configuration.Speech.Prewarm
+            }
             if ($configuration.Speech.PSObject.Properties['FallbackKey'] -and -not [string]::IsNullOrWhiteSpace($configuration.Speech.FallbackKey)) {
                 $speechSettings['FallbackKey'] = $configuration.Speech.FallbackKey
             }

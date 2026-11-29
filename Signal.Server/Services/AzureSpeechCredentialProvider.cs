@@ -20,6 +20,7 @@ public sealed class AzureSpeechCredentialProvider
         Timeout = TimeSpan.FromSeconds(10),
     };
 
+    private static readonly AsyncLocal<bool> FallbackSuppressed = new();
     private readonly AzureSpeechOptions settings;
     private readonly HttpClient httpClient;
     private readonly ILogger<AzureSpeechCredentialProvider> logger;
@@ -27,6 +28,29 @@ public sealed class AzureSpeechCredentialProvider
     private readonly object stateLock = new();
     private readonly SemaphoreSlim probeLock = new(1, 1);
     private DateTimeOffset? primaryQuotaExceededUntil;
+
+    public static IDisposable SuppressFallback()
+    {
+        var previous = FallbackSuppressed.Value;
+        FallbackSuppressed.Value = true;
+        return new FallbackSuppressionScope(previous);
+    }
+
+    private sealed class FallbackSuppressionScope(bool previous) : IDisposable
+    {
+        public void Dispose() => FallbackSuppressed.Value = previous;
+    }
+
+    public bool IsPrimaryQuotaExceeded
+    {
+        get
+        {
+            lock (stateLock)
+            {
+                return settings.HasFallback && primaryQuotaExceededUntil is { } until && utcNow() < until;
+            }
+        }
+    }
 
     [ActivatorUtilitiesConstructor]
     public AzureSpeechCredentialProvider(
@@ -52,6 +76,14 @@ public sealed class AzureSpeechCredentialProvider
     public AzureSpeechCredential GetActiveCredential()
     {
         settings.Validate();
+        if (FallbackSuppressed.Value)
+        {
+            if (IsPrimaryQuotaExceeded)
+            {
+                throw new HeadlineAudioUnavailableException("quota", "Background audio preparation skipped because the primary Speech quota is exhausted.");
+            }
+            return CreatePrimaryCredential();
+        }
         lock (stateLock)
         {
             if (settings.HasFallback && primaryQuotaExceededUntil is { } until && utcNow() < until)
@@ -70,11 +102,12 @@ public sealed class AzureSpeechCredentialProvider
             return null;
         }
 
+        var suppressed = FallbackSuppressed.Value;
         lock (stateLock)
         {
             if (primaryQuotaExceededUntil is { } cachedUntil && utcNow() < cachedUntil)
             {
-                return CreateFallbackCredential();
+                return suppressed ? null : CreateFallbackCredential();
             }
         }
 
@@ -86,7 +119,7 @@ public sealed class AzureSpeechCredentialProvider
             {
                 if (primaryQuotaExceededUntil is { } cachedUntil && now < cachedUntil)
                 {
-                    return CreateFallbackCredential();
+                    return suppressed ? null : CreateFallbackCredential();
                 }
             }
 
@@ -125,6 +158,14 @@ public sealed class AzureSpeechCredentialProvider
                 lock (stateLock)
                 {
                     primaryQuotaExceededUntil = now + cooldown;
+                }
+
+                if (suppressed)
+                {
+                    logger.LogWarning(
+                        "Primary Azure Speech resource returned 403 Quota Exceeded; background preparation paused for {CooldownMinutes:F1} minutes.",
+                        cooldown.TotalMinutes);
+                    return null;
                 }
 
                 logger.LogWarning(

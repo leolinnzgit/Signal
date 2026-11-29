@@ -29,20 +29,29 @@ internal static class AzureSpeechChecks
             var service = new HeadlineAudioService(renderer);
             var request = new HeadlineAudioRequest(["Signal audio is ready.", "語音已準備好。", "Signal audio is ready."], 3,
                 Voices: new Dictionary<string, string> { ["en"] = "kokoro/bf_emma", ["zh"] = "kokoro/zf_xiaobei" });
-            Assert(await service.TryPrepareInBackgroundAsync(request, timeout.Token), "Live Azure could not save its background recording.");
+            if (settings.Prewarm)
+            {
+                Assert(await service.TryPrepareInBackgroundAsync(request, timeout.Token), "Live Azure could not save its background recording.");
+            }
+            else
+            {
+                Assert(!await service.TryPrepareInBackgroundAsync(request, timeout.Token), "Background preparation ran while Prewarm was disabled.");
+            }
             var recording = await service.GenerateAsync(request, timeout.Token);
             Assert(service.EngineName == "azure-neural" && HeadlineAudioHealthCheck.IsCompleteRecording(recording, 3, 3),
                 "Live Azure did not produce complete English and Chinese narration after switching from Kokoro.");
             await service.GenerateAsync(request with { Seconds = 6 }, timeout.Token);
             Assert(synth.Calls == 1, "Live replay did not reuse the cached Azure clips.");
-            Console.WriteLine("Live Azure passed background preparation, English/Chinese audio, stale Kokoro voice fallback, timing, duplicate reuse and cached playback.");
+            Console.WriteLine("Live Azure passed background opt-out/preparation check, English/Chinese audio, stale Kokoro voice fallback, timing, duplicate reuse and cached playback.");
         }
         finally { if (Directory.Exists(directory)) { foreach (var file in Directory.GetFiles(directory)) File.Delete(file); Directory.Delete(directory); } }
     }
 
     public static async Task RunAsync()
     {
-        new AzureSpeechOptions().Validate();
+        var defaults = new AzureSpeechOptions();
+        Assert(!defaults.Prewarm, "Speech Prewarm must default to false so unread stories do not burn Speech quota.");
+        defaults.Validate();
         new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key" }.Validate();
         new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key", FallbackRegion = "australiaeast" }.Validate();
         foreach (var settings in new[] {
@@ -62,7 +71,7 @@ internal static class AzureSpeechChecks
         Directory.CreateDirectory(directory);
         try
         {
-            var settings = new AzureSpeechOptions { Provider = "Azure", Key = "test-key-that-is-not-a-real-credential", Region = "australiaeast" };
+            var settings = new AzureSpeechOptions { Provider = "Azure", Prewarm = true, Key = "test-key-that-is-not-a-real-credential", Region = "australiaeast" };
             var handler = new VoiceHandler();
             using var client = new HttpClient(handler);
             var synth = new FakeSynthesizer();
@@ -347,6 +356,53 @@ internal static class AzureSpeechChecks
                     $"Non-403 STS status {nonQuotaSts} triggered S0 fallback or leaked a key.");
             }
         }
+
+        // 4. Background prewarming (even with Prewarm=true and FallbackKey set) must NEVER use paid S0 fallback.
+        var bgHandler = new FallbackHttpHandler(f0Key, s0Key) { StsStatus = HttpStatusCode.Forbidden, RetryAfterSeconds = 120 };
+        using var bgClient = new HttpClient(bgHandler);
+        var bgOptions = Options.Create(new AzureSpeechOptions
+        {
+            Provider = "Azure",
+            Prewarm = true,
+            Key = f0Key,
+            Region = "eastus",
+            FallbackKey = s0Key,
+            FallbackRegion = "westus",
+        });
+        var bgCreds = new AzureSpeechCredentialProvider(bgOptions, bgClient, utcNow: () => now);
+        var bgSynthCalls = new List<bool>();
+        var bgSynth = new AzureSpeechSynthesizer(
+            bgCreds,
+            (cred, _, _) =>
+            {
+                bgSynthCalls.Add(cred.IsFallback);
+                if (!cred.IsFallback)
+                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "401");
+                return Task.FromResult(new AzureSpeechBatch(
+                    Enumerable.Repeat((byte)1, 32_000).ToArray(),
+                    new Dictionary<string, ulong> { ["clip-0-start"] = 0 }));
+            },
+            (_, _, _, _, _) => throw new NotSupportedException());
+        var bgRenderer = new AzureSpeechAudioRenderer(bgOptions, bgClient, bgSynth, directory, bgCreds);
+        var bgService = new HeadlineAudioService(bgRenderer);
+        try
+        {
+            await bgService.TryPrepareInBackgroundAsync(new HeadlineAudioRequest(["Background must not spend S0"], 3), CancellationToken.None);
+            throw new Exception("Background preparation succeeded on S0 when F0 was quota-exceeded.");
+        }
+        catch (HeadlineAudioUnavailableException ex) when (ex.Code == "voices")
+        {
+            Assert(bgHandler.S0VoicesCalls == 0 && bgSynthCalls.Count == 0 && bgCreds.IsPrimaryQuotaExceeded,
+                "Background preparation fell back to paid S0 or failed to record primary quota exhaustion.");
+        }
+        // Subsequent background call while quota cooldown is active returns false immediately without any network calls.
+        var paused = await bgService.TryPrepareInBackgroundAsync(new HeadlineAudioRequest(["Background paused"], 3), CancellationToken.None);
+        Assert(!paused && bgHandler.F0VoicesCalls == 1 && bgHandler.StsCalls == 1 && bgHandler.S0VoicesCalls == 0,
+            "Background preparation did not pause while F0 quota cooldown was active.");
+        // Meanwhile, foreground playback still uses S0 overflow seamlessly!
+        var fgRecording = await bgService.GenerateAsync(new HeadlineAudioRequest(["Foreground listener plays"], 3), CancellationToken.None);
+        Assert(HeadlineAudioHealthCheck.IsCompleteRecording(fgRecording, 1, 3) && bgHandler.S0VoicesCalls == 1 && bgSynthCalls.SequenceEqual([true]),
+            "Foreground playback failed to use S0 overflow after background preparation detected F0 quota exhaustion.");
     }
 
     private sealed class FallbackHttpHandler(string f0Key, string s0Key) : HttpMessageHandler
