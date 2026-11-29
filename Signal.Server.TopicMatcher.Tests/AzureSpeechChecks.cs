@@ -1,10 +1,8 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
-using Microsoft.CognitiveServices.Speech;
 using Microsoft.Extensions.Options;
 using Signal.Server.Services;
 
@@ -18,14 +16,13 @@ internal static class AzureSpeechChecks
         var settings = configuration.RootElement.GetProperty("Speech").Deserialize<AzureSpeechOptions>()!;
         settings.Validate();
         Assert(settings.Enabled, "The live Speech configuration must select Azure.");
-        using var client = new HttpClient();
-        var credentials = new AzureSpeechCredentialProvider(Options.Create(settings), client);
-        var synth = new LiveSynthesizer(new AzureSpeechSynthesizer(Options.Create(settings), credentials));
+        var synth = new LiveSynthesizer(new AzureSpeechSynthesizer(Options.Create(settings)));
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var directory = Path.Combine(Path.GetTempPath(), "SignalAzureLive-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var renderer = new AzureSpeechAudioRenderer(Options.Create(settings), client, synth, directory, credentials);
+            using var client = new HttpClient();
+            var renderer = new AzureSpeechAudioRenderer(Options.Create(settings), client, synth, directory);
             var service = new HeadlineAudioService(renderer);
             var request = new HeadlineAudioRequest(["Signal audio is ready.", "語音已準備好。", "Signal audio is ready."], 3,
                 Voices: new Dictionary<string, string> { ["en"] = "kokoro/bf_emma", ["zh"] = "kokoro/zf_xiaobei" });
@@ -51,17 +48,11 @@ internal static class AzureSpeechChecks
     {
         var defaults = new AzureSpeechOptions();
         Assert(!defaults.Prewarm, "Speech Prewarm must default to false so unread stories do not burn Speech quota.");
-        Assert(defaults.FallbackMonthlyCharacterLimit == 500_000, "FallbackMonthlyCharacterLimit must default to 500,000 characters.");
         defaults.Validate();
-        new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key" }.Validate();
-        new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key", FallbackRegion = "australiaeast" }.Validate();
         foreach (var settings in new[] {
             new AzureSpeechOptions { Provider = "Azure" },
             new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-test-key", Region = "example.com/path" },
             new AzureSpeechOptions { Provider = "Azure", Key = "invalid key with spaces", Region = "australiaeast" },
-            new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "short" },
-            new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key", FallbackRegion = "bad region!" },
-            new AzureSpeechOptions { Provider = "Azure", Key = "valid-length-primary-key", Region = "eastus", FallbackKey = "valid-length-fallback-key", FallbackMonthlyCharacterLimit = -1 },
         })
         {
             try { settings.Validate(); throw new Exception("Invalid Azure configuration was accepted."); }
@@ -131,7 +122,6 @@ internal static class AzureSpeechChecks
             var denied = new AzureSpeechAudioRenderer(Options.Create(settings), client, synth, directory);
             try { await denied.GetVoicesAsync(CancellationToken.None); throw new Exception("An invalid key was accepted."); }
             catch (HeadlineAudioUnavailableException exception) when (exception.Code == "voices") { Assert(!exception.ToString().Contains(settings.Key), "A credential escaped into a diagnosis."); }
-            await CheckQuotaFallbackAsync(directory);
         }
         finally { foreach (var file in Directory.GetFiles(directory)) File.Delete(file); Directory.Delete(directory); }
         Console.WriteLine("Azure neural recordings passed voices, escaped SSML, bookmark timing, batching, cache reuse, cancellation and quota checks without cloud calls.");
@@ -266,287 +256,6 @@ internal static class AzureSpeechChecks
     {
         public int Calls;
         public Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken token) { Calls++; return inner.SynthesizeAsync(ssml, token); }
-    }
-
-    private static async Task CheckQuotaFallbackAsync(string directory)
-    {
-        const string f0Key = "f0-primary-test-key-0123456789";
-        const string s0Key = "s0-fallback-test-key-0123456789";
-        var now = new DateTimeOffset(2026, 11, 29, 0, 0, 0, TimeSpan.Zero);
-        var options = Options.Create(new AzureSpeechOptions
-        {
-            Provider = "Azure",
-            Key = f0Key,
-            Region = "eastus",
-            FallbackKey = s0Key,
-            FallbackRegion = "westus",
-        });
-
-        // 1. Primary 401 + STS 403 Quota Exceeded -> falls back to S0, respects cooldown, then retries F0 after cooldown.
-        var handler = new FallbackHttpHandler(f0Key, s0Key) { StsStatus = HttpStatusCode.Forbidden, RetryAfterSeconds = 120 };
-        using var client = new HttpClient(handler);
-        var credentials = new AzureSpeechCredentialProvider(options, client, utcNow: () => now);
-        var synthCalls = new List<(string Key, string Region, bool IsFallback)>();
-        var synth = new AzureSpeechSynthesizer(
-            credentials,
-            (cred, _, _) =>
-            {
-                synthCalls.Add((cred.Key, cred.Region, cred.IsFallback));
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "WebSocket upgrade failed: 401");
-                return Task.FromResult(new AzureSpeechBatch(new byte[32_000], new Dictionary<string, ulong> { ["clip-0-start"] = 0 }));
-            },
-            (cred, _, write, bookmark, token) =>
-            {
-                synthCalls.Add((cred.Key, cred.Region, cred.IsFallback));
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.ConnectionFailure, "HTTP 401 Unauthorized");
-                bookmark("clip-0-start", 0);
-                return write([0xff, 0xf3], token).ContinueWith(_ => TimeSpan.FromSeconds(1), token);
-            });
-
-        var renderer = new AzureSpeechAudioRenderer(options, client, synth, directory, credentials);
-        var voices = await renderer.GetVoicesAsync(CancellationToken.None);
-        Assert(voices.Count == 2 && handler.F0VoicesCalls == 1 && handler.S0VoicesCalls == 1 && handler.StsCalls == 1,
-            "Voices endpoint did not probe STS 403 and fall back to S0.");
-
-        // Cooldown active: SynthesizeAsync should go straight to S0 without touching F0 or STS.
-        var batch = await synth.SynthesizeAsync("<speak/>", CancellationToken.None);
-        Assert(batch.Pcm.Length == 32_000 && synthCalls.Count == 1 && synthCalls[0] == (s0Key, "westus", true) && handler.StsCalls == 1,
-            "Cooldown did not skip redundant F0 calls.");
-
-        // Advance past 120s Retry-After cooldown: should retry F0 first, probe STS 403 again, then succeed with S0.
-        now = now.AddSeconds(121);
-        var streamedBytes = new MemoryStream();
-        var duration = await synth.StreamAsync("<speak/>", (bytes, _) => { streamedBytes.Write(bytes); return Task.CompletedTask; }, (_, _) => { }, CancellationToken.None);
-        Assert(duration == TimeSpan.FromSeconds(1) && streamedBytes.Length == 2 && synthCalls.Count == 3
-            && synthCalls[1] == (f0Key, "eastus", false) && synthCalls[2] == (s0Key, "westus", true) && handler.StsCalls == 2,
-            "Expired cooldown did not retry primary F0 first before falling back to S0.");
-
-        // 2. Mid-stream failure after bytes already written must NOT retry with S0.
-        now = now.AddHours(2);
-        var midStreamSynth = new AzureSpeechSynthesizer(
-            credentials,
-            (_, _, _) => throw new NotSupportedException(),
-            async (cred, _, write, _, token) =>
-            {
-                await write([1, 2, 3], token);
-                throw new AzureSpeechCancellationException(CancellationErrorCode.Forbidden, "403");
-            });
-        try
-        {
-            await midStreamSynth.StreamAsync("<speak/>", (_, _) => Task.CompletedTask, (_, _) => { }, CancellationToken.None);
-            throw new Exception("Mid-stream failure should not be retried or swallowed.");
-        }
-        catch (HeadlineAudioUnavailableException ex) when (ex.Code == "quota") { }
-
-        // 3. STS 401 (bad primary key) or STS 429/200 must NOT fall back to S0.
-        foreach (var nonQuotaSts in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.TooManyRequests, HttpStatusCode.OK })
-        {
-            var strictHandler = new FallbackHttpHandler(f0Key, s0Key) { StsStatus = nonQuotaSts };
-            using var strictClient = new HttpClient(strictHandler);
-            var strictCreds = new AzureSpeechCredentialProvider(options, strictClient, utcNow: () => now);
-            var strictRenderer = new AzureSpeechAudioRenderer(options, strictClient, synth, directory, strictCreds);
-            try
-            {
-                await strictRenderer.GetVoicesAsync(CancellationToken.None);
-                throw new Exception($"STS status {nonQuotaSts} should not fall back to S0.");
-            }
-            catch (HeadlineAudioUnavailableException ex) when (ex.Code == "voices")
-            {
-                Assert(strictHandler.S0VoicesCalls == 0 && !ex.ToString().Contains(f0Key) && !ex.ToString().Contains(s0Key),
-                    $"Non-403 STS status {nonQuotaSts} triggered S0 fallback or leaked a key.");
-            }
-        }
-
-        // 4. Background prewarming (even with Prewarm=true and FallbackKey set) must NEVER use paid S0 fallback.
-        var bgHandler = new FallbackHttpHandler(f0Key, s0Key) { StsStatus = HttpStatusCode.Forbidden, RetryAfterSeconds = 120 };
-        using var bgClient = new HttpClient(bgHandler);
-        var bgOptions = Options.Create(new AzureSpeechOptions
-        {
-            Provider = "Azure",
-            Prewarm = true,
-            Key = f0Key,
-            Region = "eastus",
-            FallbackKey = s0Key,
-            FallbackRegion = "westus",
-        });
-        var bgCreds = new AzureSpeechCredentialProvider(bgOptions, bgClient, utcNow: () => now);
-        var bgSynthCalls = new List<bool>();
-        var bgSynth = new AzureSpeechSynthesizer(
-            bgCreds,
-            (cred, _, _) =>
-            {
-                bgSynthCalls.Add(cred.IsFallback);
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "401");
-                return Task.FromResult(new AzureSpeechBatch(
-                    Enumerable.Repeat((byte)1, 32_000).ToArray(),
-                    new Dictionary<string, ulong> { ["clip-0-start"] = 0 }));
-            },
-            (_, _, _, _, _) => throw new NotSupportedException());
-        var bgRenderer = new AzureSpeechAudioRenderer(bgOptions, bgClient, bgSynth, directory, bgCreds);
-        var bgService = new HeadlineAudioService(bgRenderer);
-        try
-        {
-            await bgService.TryPrepareInBackgroundAsync(new HeadlineAudioRequest(["Background must not spend S0"], 3), CancellationToken.None);
-            throw new Exception("Background preparation succeeded on S0 when F0 was quota-exceeded.");
-        }
-        catch (HeadlineAudioUnavailableException ex) when (ex.Code == "voices")
-        {
-            Assert(bgHandler.S0VoicesCalls == 0 && bgSynthCalls.Count == 0 && bgCreds.IsPrimaryQuotaExceeded,
-                "Background preparation fell back to paid S0 or failed to record primary quota exhaustion.");
-        }
-        // Subsequent background call while quota cooldown is active returns false immediately without any network calls.
-        var paused = await bgService.TryPrepareInBackgroundAsync(new HeadlineAudioRequest(["Background paused"], 3), CancellationToken.None);
-        Assert(!paused && bgHandler.F0VoicesCalls == 1 && bgHandler.StsCalls == 1 && bgHandler.S0VoicesCalls == 0,
-            "Background preparation did not pause while F0 quota cooldown was active.");
-        // Meanwhile, foreground playback still uses S0 overflow seamlessly!
-        var fgRecording = await bgService.GenerateAsync(new HeadlineAudioRequest(["Foreground listener plays"], 3), CancellationToken.None);
-        Assert(HeadlineAudioHealthCheck.IsCompleteRecording(fgRecording, 1, 3) && bgHandler.S0VoicesCalls == 1 && bgSynthCalls.SequenceEqual([true]),
-            "Foreground playback failed to use S0 overflow after background preparation detected F0 quota exhaustion.");
-
-        // 5. Local monthly character cap on paid S0 fallback (persisted to disk, resets next UTC month, 0 blocks all S0).
-        Assert(AzureSpeechCredentialProvider.CountBillableSsmlCharacters("<speak version='1.0'><voice name='en-NZ-MollyNeural'>Hello <break time='100ms'/>world.</voice></speak>")
-            == "Hello <break time='100ms'/>world.".Length,
-            "Billable SSML character counter did not strip outer <speak>/<voice> tags accurately.");
-
-        var usageFile = Path.Combine(directory, "fallback-usage.json");
-        var capNow = new DateTimeOffset(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
-        var capHandler = new FallbackHttpHandler(f0Key, s0Key) { StsStatus = HttpStatusCode.Forbidden, RetryAfterSeconds = 3600 };
-        using var capClient = new HttpClient(capHandler);
-        var capOptions = Options.Create(new AzureSpeechOptions
-        {
-            Provider = "Azure",
-            Key = f0Key,
-            Region = "eastus",
-            FallbackKey = s0Key,
-            FallbackRegion = "westus",
-            FallbackMonthlyCharacterLimit = 100,
-        });
-        var capCreds = new AzureSpeechCredentialProvider(capOptions, capClient, utcNow: () => capNow, usageFilePath: usageFile);
-        var capS0Calls = 0;
-        var capSynth = new AzureSpeechSynthesizer(
-            capCreds,
-            (cred, _, _) =>
-            {
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "401");
-                capS0Calls++;
-                return Task.FromResult(new AzureSpeechBatch(new byte[32_000], new Dictionary<string, ulong> { ["clip-0-start"] = 0 }));
-            },
-            (_, _, _, _, _) => throw new NotSupportedException());
-
-        // First ~60-char SSML call falls back to S0, succeeds, and persists usage to disk.
-        var sixtyChars = new string('x', 60);
-        await capSynth.SynthesizeAsync($"<speak><voice name='en-NZ-MollyNeural'>{sixtyChars}</voice></speak>", CancellationToken.None);
-        Assert(capS0Calls == 1 && File.Exists(usageFile) && capCreds.GetFallbackUsageSnapshot().UsedCharacters == 60,
-            "First capped S0 synthesis did not record or persist 60 characters.");
-
-        // Reopen credential provider (simulating IIS app-pool recycle) -> persisted 60 chars still enforced.
-        var reopenedCreds = new AzureSpeechCredentialProvider(capOptions, capClient, utcNow: () => capNow, usageFilePath: usageFile);
-        Assert(reopenedCreds.GetFallbackUsageSnapshot().UsedCharacters == 60, "Monthly S0 usage did not persist across provider restart.");
-        var reopenedSynth = new AzureSpeechSynthesizer(
-            reopenedCreds,
-            (cred, _, _) =>
-            {
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "401");
-                capS0Calls++;
-                return Task.FromResult(new AzureSpeechBatch(new byte[32_000], new Dictionary<string, ulong> { ["clip-0-start"] = 0 }));
-            },
-            (_, _, _, _, _) => throw new NotSupportedException());
-
-        try
-        {
-            await reopenedSynth.SynthesizeAsync($"<speak><voice name='en-NZ-MollyNeural'>{sixtyChars}</voice></speak>", CancellationToken.None);
-            throw new Exception("Monthly S0 character cap did not block an over-budget request.");
-        }
-        catch (HeadlineAudioUnavailableException ex) when (ex.Code == "quota")
-        {
-            Assert(capS0Calls == 1, "Over-budget S0 request still called the synthesizer.");
-        }
-
-        // Advance clock to next UTC month -> monthly counter resets to 0 and S0 works again.
-        capNow = new DateTimeOffset(2026, 12, 1, 0, 1, 0, TimeSpan.Zero);
-        await reopenedSynth.SynthesizeAsync($"<speak><voice name='en-NZ-MollyNeural'>{sixtyChars}</voice></speak>", CancellationToken.None);
-        Assert(capS0Calls == 2 && reopenedCreds.GetFallbackUsageSnapshot().UsedCharacters == 60 && reopenedCreds.GetFallbackUsageSnapshot().Month == "2026-12",
-            "Monthly S0 character counter did not reset at the start of the new UTC month.");
-
-        // Limit = 0 hard-blocks all paid S0 fallback immediately.
-        var zeroOptions = Options.Create(new AzureSpeechOptions
-        {
-            Provider = "Azure",
-            Key = f0Key,
-            Region = "eastus",
-            FallbackKey = s0Key,
-            FallbackMonthlyCharacterLimit = 0,
-        });
-        var zeroCreds = new AzureSpeechCredentialProvider(zeroOptions, capClient, utcNow: () => capNow);
-        var zeroSynth = new AzureSpeechSynthesizer(
-            zeroCreds,
-            (cred, _, _) =>
-            {
-                if (!cred.IsFallback)
-                    throw new AzureSpeechCancellationException(CancellationErrorCode.AuthenticationFailure, "401");
-                capS0Calls++;
-                return Task.FromResult(new AzureSpeechBatch([], new Dictionary<string, ulong>()));
-            },
-            (_, _, _, _, _) => throw new NotSupportedException());
-        try
-        {
-            await zeroSynth.SynthesizeAsync("<speak><voice name='en-NZ-MollyNeural'>Hi</voice></speak>", CancellationToken.None);
-            throw new Exception("FallbackMonthlyCharacterLimit = 0 did not block S0 fallback.");
-        }
-        catch (HeadlineAudioUnavailableException ex) when (ex.Code == "quota")
-        {
-            Assert(capS0Calls == 2, "FallbackMonthlyCharacterLimit = 0 still invoked S0.");
-        }
-    }
-
-    private sealed class FallbackHttpHandler(string f0Key, string s0Key) : HttpMessageHandler
-    {
-        public HttpStatusCode StsStatus = HttpStatusCode.Forbidden;
-        public int RetryAfterSeconds = 120;
-        public int F0VoicesCalls, S0VoicesCalls, StsCalls;
-
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            var key = request.Headers.TryGetValues("Ocp-Apim-Subscription-Key", out var values) ? values.FirstOrDefault() : "";
-            if (request.RequestUri?.AbsolutePath == "/sts/v1.0/issueToken")
-            {
-                StsCalls++;
-                Assert(key == f0Key && request.RequestUri.Host == "eastus.api.cognitive.microsoft.com", "STS probe must use the primary F0 key and region.");
-                var resp = new HttpResponseMessage(StsStatus);
-                if (StsStatus == HttpStatusCode.Forbidden)
-                {
-                    resp.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(RetryAfterSeconds));
-                }
-                return Task.FromResult(resp);
-            }
-
-            if (request.RequestUri?.AbsolutePath == "/cognitiveservices/voices/list")
-            {
-                if (key == f0Key)
-                {
-                    F0VoicesCalls++;
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized));
-                }
-                if (key == s0Key)
-                {
-                    S0VoicesCalls++;
-                    Assert(request.RequestUri.Host == "westus.tts.speech.microsoft.com", "Fallback voices call did not use FallbackRegion.");
-                    var data = new[]
-                    {
-                        new { ShortName = "en-NZ-MollyNeural", Locale = "en-NZ", DisplayName = "Molly", Gender = "Female", VoiceType = "Neural", Status = "GA" },
-                        new { ShortName = "zh-TW-HsiaoChenNeural", Locale = "zh-TW", DisplayName = "HsiaoChen", Gender = "Female", VoiceType = "Neural", Status = "GA" },
-                    };
-                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(data)) });
-                }
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
-        }
     }
 
 }

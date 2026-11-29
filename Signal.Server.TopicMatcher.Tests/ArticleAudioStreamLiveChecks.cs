@@ -16,10 +16,9 @@ internal static class ArticleAudioStreamLiveChecks
         var options = Options.Create(configuration.RootElement.GetProperty("Speech").Deserialize<AzureSpeechOptions>()!);
         options.Value.Validate();
         using var client = new HttpClient();
-        var credentials = new AzureSpeechCredentialProvider(options, client);
-        var synth = new AzureSpeechSynthesizer(options, credentials);
+        var synth = new AzureSpeechSynthesizer(options);
         var held = new HeldStream(synth);
-        var renderer = new AzureSpeechAudioRenderer(options, client, synth, Path.GetTempPath(), credentials);
+        var renderer = new AzureSpeechAudioRenderer(options, client, synth, Path.GetTempPath());
         var streams = new ArticleAudioStreamService(renderer, held);
         var session = await streams.CreateAsync("browser-check", new HeadlineAudioRequest([
             string.Concat(Enumerable.Repeat("Signal can start reading before the whole article is ready. Listen while the rest of the speech is generated. ", 8)),

@@ -33,7 +33,6 @@ public sealed class HeadlineAudioService
     public string EngineName => azure?.Enabled == true ? "azure-neural" : "isolated-process";
     public int MaximumBatchCharacters => 15_000;
     public bool BackgroundPreparationEnabled => azure?.BackgroundPreparationEnabled == true;
-    internal bool IsBackgroundPausedForQuota => azure?.IsPrimaryQuotaExceeded == true;
     public int ArticlePartLength => Math.Min(900, MaximumBatchCharacters);
     internal const string BriefingCompleteMessage = "All caught up. You've reached the end of your audio briefing.";
 
@@ -118,8 +117,6 @@ public sealed class HeadlineAudioService
     {
         if (!BackgroundPreparationEnabled) return false;
         token.ThrowIfCancellationRequested();
-        if (IsBackgroundPausedForQuota) return false;
-        using var _ = AzureSpeechCredentialProvider.SuppressFallback();
         if (azure?.Enabled == true && await azure.GetCachedAsync(request, token) is not null) return true;
         CancellationTokenSource deadline;
         lock (backgroundLock)

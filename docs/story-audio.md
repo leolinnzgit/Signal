@@ -106,28 +106,8 @@ For an alternate IIS directory, pass `-SitePath`. For different default voices,
 pass `-EnglishVoice` and/or `-ChineseVoice` using Azure voice short names. Both
 must be available standard neural English/Chinese voices in your chosen region.
 ASP.NET Core can also read `Speech__Provider`, `Speech__Key`, `Speech__Region`,
-`Speech__FallbackKey`, `Speech__FallbackRegion`, `Speech__EnglishVoice`, and
-`Speech__ChineseVoice` from server environment variables.
+`Speech__EnglishVoice`, and `Speech__ChineseVoice` from server environment variables.
 For local development, use .NET user secrets rather than putting keys in source.
-
-To keep using a Free F0 resource first and only overflow to a paid Standard S0
-resource when F0's monthly quota is exhausted, configure `Speech:FallbackKey`
-(and optional `Speech:FallbackRegion` if the S0 resource is in a different
-region, defaulting to `Speech:Region`), or run:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Configure-SignalSpeech.ps1" -Fallback
-```
-
-Signal always sends requests to the primary F0 key first and only falls back to
-the secondary S0 key when Azure's STS endpoint confirms `403 Quota Exceeded`
-(with a bounded cooldown up to 1 hour before re-checking F0). Invalid primary
-keys (`401`) or transient throttling (`429`) do not fall back to S0.
-
-Paid S0 fallback usage is capped locally by `Speech:FallbackMonthlyCharacterLimit`
-(default `500000` characters per UTC month; set to `0` to disable S0 overflow
-completely). Usage is persisted in `App_Data/azure-speech-fallback-usage.json`
-and resets automatically at the start of each UTC month.
 
 New clips are grouped into SSML requests (at most 4,000 characters and 50 voices),
 with bookmarks to preserve exact speech boundaries. Repeated clips are reused
@@ -152,8 +132,6 @@ must be checked after entering a real resource key.
 Background audio preparation (`Speech:Prewarm`) defaults to **`false`** so Signal
 does not automatically synthesize unread articles in the background (which can
 quickly exhaust the F0 free allowance). Set `Speech:Prewarm` to `true` to opt in.
-Even when enabled, background preparation **never** uses `Speech:FallbackKey`
-(paid S0 overflow) and automatically pauses whenever F0 quota is exhausted.
 Headlines are prepared first; Signal then extracts each readable full article and
 prepares the same parts used by Listen (up to 900 characters). The briefing's
 closing announcement is also cached. When extraction is
@@ -183,7 +161,7 @@ repeated saves, and discards older pending work when full. Restarting Signal
 restores up to 128 recent stories seen in the last day. An article can still show
 preparation progress if its background job has not finished, its cache expired,
 or the user selects another voice. Background preparation requires the server to
-remain running and only uses the primary Speech resource (never `FallbackKey`).
+remain running. Azure uses the configured cloud Speech resource.
 
 Set `Speech:Prewarm` to `true` to enable Azure automatic preparation (or `false` to disable it). Private
 progress counters are saved in `App_Data/article-audio-preparation.json`; article

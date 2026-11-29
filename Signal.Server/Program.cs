@@ -145,13 +145,6 @@ builder.Services.AddRateLimiter(options => options.AddPolicy("watch-poll", conte
     _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true })));
 builder.Services.AddMemoryCache();
 builder.Services.Configure<AzureSpeechOptions>(builder.Configuration.GetSection(AzureSpeechOptions.SectionName));
-builder.Services.AddHttpClient(AzureSpeechCredentialProvider.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(10))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-builder.Services.AddSingleton(service => new AzureSpeechCredentialProvider(
-    service.GetRequiredService<Microsoft.Extensions.Options.IOptions<AzureSpeechOptions>>(),
-    service.GetRequiredService<IHttpClientFactory>(),
-    service.GetRequiredService<ILogger<AzureSpeechCredentialProvider>>(),
-    Path.Combine(dataDirectory, "azure-speech-fallback-usage.json")));
 builder.Services.AddHttpClient(nameof(AzureSpeechAudioRenderer), client => client.Timeout = TimeSpan.FromSeconds(20))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<AzureSpeechSynthesizer>();
@@ -163,9 +156,7 @@ builder.Services.AddSingleton<IAzureSpeechStreamer>(service => service.GetRequir
 builder.Services.AddSingleton(service => new AzureSpeechAudioRenderer(
     service.GetRequiredService<Microsoft.Extensions.Options.IOptions<AzureSpeechOptions>>(),
     service.GetRequiredService<IHttpClientFactory>().CreateClient(nameof(AzureSpeechAudioRenderer)),
-    service.GetRequiredService<IAzureSpeechSynthesizer>(),
-    Path.Combine(dataDirectory, "HeadlineAudioClips"),
-    service.GetRequiredService<AzureSpeechCredentialProvider>()));
+    service.GetRequiredService<IAzureSpeechSynthesizer>(), Path.Combine(dataDirectory, "HeadlineAudioClips")));
 builder.Services.AddSingleton<HeadlineAudioService>();
 builder.Services.AddSingleton<UserVoicePreferencesService>();
 builder.Services.AddSingleton(service => new ArticleAudioStreamService(service.GetRequiredService<AzureSpeechAudioRenderer>(), service.GetRequiredService<IAzureSpeechStreamer>()));

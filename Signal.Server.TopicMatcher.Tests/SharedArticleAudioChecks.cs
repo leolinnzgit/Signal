@@ -21,11 +21,10 @@ internal static class SharedArticleAudioChecks
         using var config = JsonDocument.Parse(await File.ReadAllTextAsync(Environment.GetEnvironmentVariable("SIGNAL_AZURE_TEST_CONFIG")
             ?? @"C:\sites\SignalHost\appsettings.Production.json"));
         var options = Options.Create(config.RootElement.GetProperty("Speech").Deserialize<AzureSpeechOptions>()!);
+        var synth = new LiveStream(new AzureSpeechSynthesizer(options));
         using var client = new HttpClient();
-        var credentials = new AzureSpeechCredentialProvider(options, client);
-        var synth = new LiveStream(new AzureSpeechSynthesizer(options, credentials));
         var directory = Path.GetFullPath("work/shared-azure-live");
-        var renderer = new AzureSpeechAudioRenderer(options, client, new AzureSpeechSynthesizer(options, credentials), directory, credentials);
+        var renderer = new AzureSpeechAudioRenderer(options, client, new AzureSpeechSynthesizer(options), directory);
         var service = new SharedArticleAudioService(renderer, synth, directory);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         foreach (var (language, title, paragraph) in new[] {

@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -21,13 +20,10 @@ public sealed record VoiceTranscriptionResult(
 public sealed partial class AzureSpeechTranscriber(
     IOptions<AzureSpeechOptions> speechOptions,
     IHttpClientFactory clients,
-    ILogger<AzureSpeechTranscriber> logger,
-    AzureSpeechCredentialProvider? credentials = null)
+    ILogger<AzureSpeechTranscriber> logger)
 {
     public const string HttpClientName = "AzureSpeechTranscriber";
     public const int MaxAudioBytes = 2_000_000;
-    private readonly AzureSpeechCredentialProvider credentialProvider =
-        credentials ?? new AzureSpeechCredentialProvider(speechOptions, clients.CreateClient(HttpClientName));
 
     [GeneratedRegex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,2}$")]
     private static partial Regex LanguageTagPattern();
@@ -89,78 +85,40 @@ public sealed partial class AzureSpeechTranscriber(
             return VoiceTranscriptionResult.Unavailable("Azure Speech recognition is not configured on this server.", "Disabled");
         }
 
+        var opts = speechOptions.Value;
+        var region = opts.Region.Trim().ToLowerInvariant();
         var lang = NormalizeLanguage(language);
+        var endpoint = new Uri(
+            $"https://{region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language={Uri.EscapeDataString(lang)}&format=detailed");
 
         try
         {
             var client = clients.CreateClient(HttpClientName);
-            var credential = credentialProvider.GetActiveCredential();
-            var equivalentChars = AzureSpeechCredentialProvider.EstimateSttEquivalentCharacters(waveBytes.Length);
-            if (credential.IsFallback && !credentialProvider.TryReserveFallbackCharacters(equivalentChars))
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
+            request.Headers.Add("Ocp-Apim-Subscription-Key", opts.Key);
+            request.Headers.Accept.ParseAdd("application/json");
+
+            var content = new ByteArrayContent(waveBytes);
+            content.Headers.ContentType = MediaTypeHeaderValue.Parse("audio/wav; codecs=\"audio/pcm\"; samplerate=16000");
+            request.Content = content;
+
+            using var response = await client.SendAsync(request, token);
+            if (!response.IsSuccessStatusCode)
             {
-                return VoiceTranscriptionResult.Unavailable("Monthly fallback speech limit reached.", "QuotaExceeded");
+                logger.LogWarning("Azure Speech STT returned status {StatusCode}.", (int)response.StatusCode);
+                return VoiceTranscriptionResult.Unavailable(
+                    $"Speech recognition returned status {(int)response.StatusCode}.",
+                    "HttpError");
             }
 
-            var response = await SendSttAsync(client, credential, waveBytes, lang, token);
-            try
-            {
-                if (!response.IsSuccessStatusCode
-                    && response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
-                    && !credential.IsFallback)
-                {
-                    var fallback = await credentialProvider.TryGetFallbackAsync(credential, token);
-                    if (fallback is not null)
-                    {
-                        if (!credentialProvider.TryReserveFallbackCharacters(equivalentChars))
-                        {
-                            return VoiceTranscriptionResult.Unavailable("Monthly fallback speech limit reached.", "QuotaExceeded");
-                        }
-                        response.Dispose();
-                        response = await SendSttAsync(client, fallback, waveBytes, lang, token);
-                    }
-                }
-
-                if (!response.IsSuccessStatusCode)
-                {
-                    logger.LogWarning("Azure Speech STT returned status {StatusCode}.", (int)response.StatusCode);
-                    return VoiceTranscriptionResult.Unavailable(
-                        $"Speech recognition returned status {(int)response.StatusCode}.",
-                        "HttpError");
-                }
-
-                using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
-                return Parse(doc.RootElement);
-            }
-            finally
-            {
-                response.Dispose();
-            }
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            return Parse(doc.RootElement);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
         {
             logger.LogWarning(ex, "Azure Speech STT transcription failed.");
             return VoiceTranscriptionResult.Unavailable("Voice transcription is temporarily unavailable.", "NetworkError");
         }
-    }
-
-    private static async Task<HttpResponseMessage> SendSttAsync(
-        HttpClient client,
-        AzureSpeechCredential credential,
-        byte[] waveBytes,
-        string lang,
-        CancellationToken token)
-    {
-        var region = credential.Region.Trim().ToLowerInvariant();
-        var endpoint = new Uri(
-            $"https://{region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1?language={Uri.EscapeDataString(lang)}&format=detailed");
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-        request.Headers.Add("Ocp-Apim-Subscription-Key", credential.Key);
-        request.Headers.Accept.ParseAdd("application/json");
-
-        var content = new ByteArrayContent(waveBytes);
-        content.Headers.ContentType = MediaTypeHeaderValue.Parse("audio/wav; codecs=\"audio/pcm\"; samplerate=16000");
-        request.Content = content;
-        return await client.SendAsync(request, token);
     }
 
     public static VoiceTranscriptionResult Parse(JsonElement root)

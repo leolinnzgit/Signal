@@ -55,7 +55,7 @@ public sealed class ArticleAudioPreparationService(
                     {
                         queue.Resume(job);
                         await SaveStatusAsync(false, stoppingToken);
-                        await Task.Delay(audio.IsBackgroundPausedForQuota ? TimeSpan.FromSeconds(60) : TimeSpan.FromMilliseconds(500), stoppingToken);
+                        await Task.Delay(TimeSpan.FromMilliseconds(500), stoppingToken);
                         continue;
                     }
                     preparedParts += batch.Length;
