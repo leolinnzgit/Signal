@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.CognitiveServices.Speech;
 using Microsoft.Extensions.Options;
@@ -16,22 +17,29 @@ internal interface IAzureSpeechStreamer
     Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token);
 }
 
-internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> options) : IAzureSpeechSynthesizer, IAzureSpeechStreamer
+internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> options, PaidApiBudget? budget = null) : IAzureSpeechSynthesizer, IAzureSpeechStreamer
 {
     private long quotaRetryAt;
     private static HeadlineAudioUnavailableException QuotaFailure() =>
         new("quota", "Azure's Speech allowance or request limit has been reached. Wait a minute and try again, or use Browser voice.");
 
-    private void CheckQuota()
+    private void CheckQuota(string ssml, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         if (Environment.TickCount64 < Interlocked.Read(ref quotaRetryAt)) throw QuotaFailure();
+        if (budget is null) return;
+        var limits = budget.Limits(PaidApi.SpeechSynthesis);
+        // Count the full generated SSML as a conservative upper bound.
+        if (Encoding.UTF8.GetByteCount(ssml) > limits.MaxRequestBytes
+            || !budget.TryReserve(PaidApi.SpeechSynthesis, ssml.Length, limits, out _))
+            throw new HeadlineAudioUnavailableException("quota", "Signal's Azure narration limit has been reached. Use Browser voice or try again later.");
     }
 
     public async Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token)
     {
-        CheckQuota();
         var settings = options.Value;
         settings.Validate();
+        CheckQuota(ssml, token);
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
         config.SetSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3);
         using var synth = new SpeechSynthesizer(config, null);
@@ -81,9 +89,9 @@ internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> option
 
     public async Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken cancellationToken)
     {
-        CheckQuota();
         var settings = options.Value;
         settings.Validate();
+        CheckQuota(ssml, cancellationToken);
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
         config.SetSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Raw16Khz16BitMonoPcm);
         // A null output collects PCM without playing anything on the IIS server.

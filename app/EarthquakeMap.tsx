@@ -20,6 +20,7 @@ import {
   weatherTileOverlayLabels,
   radarTimeOffsets,
   buildAzureWeatherTileUrl,
+  routeAzureMapRequest,
   formatRadarOffsetLabel,
   type MapEvent,
   type MapLayerKind,
@@ -58,7 +59,6 @@ declare global {
 
 export type EarthquakeMapFeedResponse = {
   azureMapsConfigured: boolean;
-  subscriptionKey: string;
   source: string;
   events: EarthquakeReport[];
   disasters?: DisasterReport[];
@@ -401,7 +401,7 @@ export default function EarthquakeMap({
 
   // Initialize or dispose Azure Map instance once per open session / configuration
   useEffect(() => {
-    if (!isOpen || !data?.azureMapsConfigured || !data.subscriptionKey || !sdkLoaded || !window.atlas) {
+    if (!isOpen || !data?.azureMapsConfigured || !sdkLoaded || !window.atlas) {
       return;
     }
     setMapReady(false);
@@ -432,8 +432,9 @@ export default function EarthquakeMap({
       const map = new window.atlas.Map(container, {
         authOptions: {
           authType: "subscriptionKey",
-          subscriptionKey: data.subscriptionKey,
+          subscriptionKey: "signal-map-proxy",
         },
+        transformRequest: (url: string) => ({ url: new URL(routeAzureMapRequest(url), window.location.origin).href }),
         center: cameraRef.current?.center ?? defaultCenter,
         zoom: cameraRef.current?.zoom ?? (targetQuake ? 7 : initialCenter?.zoom ?? (initialCenter ? 7 : 2)),
         style: theme,
@@ -477,7 +478,7 @@ export default function EarthquakeMap({
     };
     // Intentionally excludes `events` and `allEvents` so filter toggles update markers without recreating the map.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, data?.azureMapsConfigured, data?.subscriptionKey, sdkLoaded, targetQuake, initialCenter?.latitude, initialCenter?.longitude, host]);
+  }, [isOpen, data?.azureMapsConfigured, sdkLoaded, targetQuake, initialCenter?.latitude, initialCenter?.longitude, host]);
 
   // Synchronize live Azure Maps weather radar and infrared cloud tile layers
   useEffect(() => {

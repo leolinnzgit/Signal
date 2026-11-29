@@ -144,13 +144,16 @@ builder.Services.AddRateLimiter(options => options.AddPolicy("watch-poll", conte
     context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
     _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true })));
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton(services => new PaidApiBudget(
+    Path.Combine(dataDirectory, "paid-api-usage.db"), builder.Configuration,
+    services.GetRequiredService<ILogger<PaidApiBudget>>()));
 builder.Services.Configure<AzureSpeechOptions>(builder.Configuration.GetSection(AzureSpeechOptions.SectionName));
 builder.Services.AddHttpClient(nameof(AzureSpeechAudioRenderer), client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.SpeechSynthesis);
 builder.Services.AddSingleton<AzureSpeechSynthesizer>();
 builder.Services.AddSingleton<AzureSpeechTranscriber>();
 builder.Services.AddHttpClient(AzureSpeechTranscriber.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.SpeechTranscription);
 builder.Services.AddSingleton<IAzureSpeechSynthesizer>(service => service.GetRequiredService<AzureSpeechSynthesizer>());
 builder.Services.AddSingleton<IAzureSpeechStreamer>(service => service.GetRequiredService<AzureSpeechSynthesizer>());
 builder.Services.AddSingleton(service => new AzureSpeechAudioRenderer(
@@ -199,42 +202,54 @@ builder.Services.AddHttpClient<MarketDataService>(client =>
     client.Timeout = TimeSpan.FromSeconds(15);
     client.DefaultRequestHeaders.UserAgent.ParseAdd("Signal-News-Monitor/2.0");
     client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+    .WithPaidApiBudget(PaidApi.MarketData);
 builder.Services.AddSingleton<IArticlePageRenderer, ArticlePageRenderer>();
 builder.Services.Configure<AzureTranslatorOptions>(builder.Configuration.GetSection(AzureTranslatorOptions.SectionName));
 builder.Services.AddSingleton<AzureTranslatorService>();
 builder.Services.AddHttpClient(AzureTranslatorService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Translator);
 builder.Services.Configure<AzureLanguageOptions>(builder.Configuration.GetSection(AzureLanguageOptions.SectionName));
 builder.Services.AddSingleton<AzureLanguageSummaryService>();
 builder.Services.AddSingleton<AzureLanguageEntityService>();
 builder.Services.AddHttpClient(AzureLanguageEntityService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Language);
 builder.Services.AddSingleton<AzureLanguageSentimentService>();
 builder.Services.AddHttpClient(AzureLanguageSentimentService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Language);
 builder.Services.AddSingleton<AzureLanguageKeyPhraseService>();
 builder.Services.AddHttpClient(AzureLanguageKeyPhraseService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Language);
 builder.Services.AddSingleton<AzureLanguagePiiService>();
 builder.Services.AddHttpClient(AzureLanguagePiiService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Language);
 builder.Services.Configure<AzureVisionOptions>(builder.Configuration.GetSection(AzureVisionOptions.SectionName));
 builder.Services.AddSingleton<AzureVisionService>();
 builder.Services.AddHttpClient(AzureVisionService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Vision);
 builder.Services.AddSingleton<AzureMapsWeatherService>();
 builder.Services.AddHttpClient(AzureMapsWeatherService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(15))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Maps);
 builder.Services.Configure<AzureMapsOptions>(builder.Configuration.GetSection(AzureMapsOptions.SectionName));
+builder.Services.AddHttpClient(Signal.Server.Controllers.MapRenderingController.ClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+    client.MaxResponseContentBufferSize = 2_097_152;
+}).RemoveAllLoggers().ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    UseCookies = false,
+    AutomaticDecompression = System.Net.DecompressionMethods.All
+}).WithPaidApiBudget(PaidApi.MapRendering);
 builder.Services.Configure<AzureContentSafetyOptions>(builder.Configuration.GetSection(AzureContentSafetyOptions.SectionName));
 builder.Services.AddSingleton<AzureContentSafetyService>();
 builder.Services.AddHttpClient(AzureContentSafetyService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(15))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.ContentSafety);
 builder.Services.Configure<AzureDocumentIntelligenceOptions>(builder.Configuration.GetSection(AzureDocumentIntelligenceOptions.SectionName));
 builder.Services.AddSingleton<AzureDocumentIntelligenceService>();
 builder.Services.AddHttpClient(AzureDocumentIntelligenceService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(30))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.DocumentIntelligence);
 builder.Services.AddSingleton<WeatherLocationService>();
 builder.Services.AddHttpClient(WeatherLocationService.HttpClientName, client =>
 {
@@ -244,7 +259,7 @@ builder.Services.AddHttpClient(WeatherLocationService.HttpClientName, client =>
 {
     AllowAutoRedirect = false,
     UseCookies = false
-});
+}).WithPaidApiBudget(PaidApi.Maps);
 builder.Services.AddSingleton<NewsLocationService>();
 builder.Services.AddHttpClient(NewsLocationService.GeocodeHttpClientName, client =>
 {
@@ -257,7 +272,7 @@ builder.Services.AddHttpClient(NewsLocationService.GeocodeHttpClientName, client
     UseCookies = false
 });
 builder.Services.AddHttpClient(AzureLanguageSummaryService.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))
-    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Language);
 builder.Services.AddHttpClient(ArticlePageRenderer.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(8);
@@ -288,7 +303,7 @@ builder.Services.Configure<MicrosoftFoundryOptions>(options =>
 builder.Services.AddHttpClient(MicrosoftFoundryService.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(65);
-}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Foundry);
 builder.Services.AddSingleton<MicrosoftFoundryService>();
 builder.Services.AddHttpClient(WordLookupService.DictionaryHttpClientName, client =>
 {
@@ -324,9 +339,9 @@ builder.Services.AddSingleton<AudioTopicThreadService>();
 builder.Services.AddSingleton<ICortexNewsSearch, CortexNewsSearch>();
 builder.Services.AddSingleton<IBookmarkSearchService, BookmarkSearchService>();
 builder.Services.AddHttpClient(CortexNewsSearch.QueryClient, client => client.Timeout = TimeSpan.FromSeconds(2))
-    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Search);
 builder.Services.AddHttpClient(CortexNewsIndexWorker.IndexClient, client => client.Timeout = TimeSpan.FromSeconds(15))
-    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.Search);
 builder.Services.AddHostedService<CortexNewsIndexWorker>();
 builder.Services.AddHostedService<BookmarkIndexWorker>();
 

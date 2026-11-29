@@ -182,6 +182,11 @@ export function overviewPosition(latitude: number, longitude: number) {
   return { cx: longitude / 180 * 220, cy: -latitude / 90 * 110 };
 }
 
+export function routeAzureMapRequest(url: string): string {
+  const match = /^https:\/\/(?:[a-z0-9-]+\.)?atlas\.microsoft\.com\/((?:map|styling|traffic)\/[^#]+)$/i.exec(url);
+  return match ? `/api/maps/render/${match[1]}` : url;
+}
+
 export function buildAzureWeatherTileUrl(
   overlay: WeatherTileOverlay,
   offsetMinutes = 0,

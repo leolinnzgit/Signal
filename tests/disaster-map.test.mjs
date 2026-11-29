@@ -11,8 +11,18 @@ import {
   eventSymbol,
   overviewPosition,
   buildAzureWeatherTileUrl,
+  routeAzureMapRequest,
   formatRadarOffsetLabel,
 } from "../app/disaster-map.ts";
+
+test("routes Azure rendering requests through Signal's authenticated endpoint", () => {
+  assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/map/tile?zoom=7&x=1&y=2"),
+    "/api/maps/render/map/tile?zoom=7&x=1&y=2");
+  assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/styling/styles/road?api-version=2023-01-01"),
+    "/api/maps/render/styling/styles/road?api-version=2023-01-01");
+  assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/sdk/example.js"),
+    "https://atlas.microsoft.com/sdk/example.js");
+});
 
 const quake = { id: "q", magnitude: 4.5, depthKm: 12, place: "Cook Strait", distanceKm: 35 };
 const flood = { id: "f", kind: "flood", title: "Flooding in Fiji", alertLevel: "orange", distanceKm: null };

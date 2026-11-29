@@ -204,10 +204,16 @@ public static class NewsLocationChecks
 
         using var httpFactory = new StubHttpClientFactory();
         using var cache = new MemoryCache(new MemoryCacheOptions());
+        var disabled = new NewsLocationService(httpFactory, cache, Options.Create(new AzureMapsOptions()),
+            NullLogger<NewsLocationService>.Instance);
+        var disabledMap = await disabled.GetMappedNewsAsync(db, "map-user", null, null, null, 60, default);
+        if (disabledMap.PendingCount != 0 || await db.StoredNewsArticles.AnyAsync(a => a.LocationExtractedAtUtc != null))
+            throw new InvalidOperationException("Disabled news location lookup must leave queued articles untouched.");
+
         var service = new NewsLocationService(
             httpFactory,
             cache,
-            Options.Create(new AzureMapsOptions()),
+            Options.Create(new AzureMapsOptions { NewsLocationLookupEnabled = true }),
             NullLogger<NewsLocationService>.Instance);
 
         var mapped = await service.GetMappedNewsAsync(

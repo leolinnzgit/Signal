@@ -14,6 +14,13 @@ using Signal.Server.Models;
 using Signal.Server.Services;
 
 if (args.FirstOrDefault() == "--cortex-news-only") { await CortexNewsChecks.RunAsync(args.ElementAtOrDefault(1)); return; }
+await PaidApiBudgetChecks.RunAsync();
+if (args.Contains("--paid-api-only"))
+{
+    await WeatherLocationChecks.RunAsync();
+    await NewsLocationChecks.RunAsync();
+    return;
+}
 await CortexNewsChecks.RunAsync();
 await BookmarkSearchChecks.RunAsync();
 if (args.Contains("--product-watch-only")) { await ProductWatchChecks.RunAsync(); return; }

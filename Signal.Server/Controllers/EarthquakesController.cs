@@ -26,8 +26,7 @@ public sealed class EarthquakesController(
     {
         return Ok(new
         {
-            azureMapsConfigured = mapsOptions.Value.Enabled,
-            subscriptionKey = mapsOptions.Value.Enabled ? mapsOptions.Value.SubscriptionKey : ""
+            azureMapsConfigured = mapsOptions.Value.Enabled
         });
     }
 
@@ -178,7 +177,6 @@ public sealed class EarthquakesController(
         return Ok(new
         {
             azureMapsConfigured = mapsOptions.Value.Enabled,
-            subscriptionKey = mapsOptions.Value.Enabled ? mapsOptions.Value.SubscriptionKey : "",
             source = geoNet ? "GeoNet" : "USGS",
             events,
             disasters = disasterEvents,

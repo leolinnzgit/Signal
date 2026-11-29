@@ -25,7 +25,7 @@ internal static class WeatherLocationChecks
         }
 
         var clients = new Clients(Hamilton);
-        var settings = Options.Create(new AzureMapsOptions { SubscriptionKey = "test-weather-location-subscription" });
+        var settings = Options.Create(new AzureMapsOptions { SubscriptionKey = "test-weather-location-subscription", WeatherTownLookupEnabled = true });
         using var service = new WeatherLocationService(clients, settings);
         var names = await Task.WhenAll(service.GetAsync(-37.787123, 175.279345, default), service.GetAsync(-37.787124, 175.279346, default));
         Check(names.All(name => name == "Hamilton") && clients.Calls == 1, "Concurrent requests for the same rounded location share a cached town lookup.");
@@ -41,7 +41,7 @@ internal static class WeatherLocationChecks
             catch (ArgumentException) { }
         }
         Check(clients.Calls == 2, "Invalid coordinates never reach Azure.");
-        using var disabled = new WeatherLocationService(clients, Options.Create(new AzureMapsOptions()));
+        using var disabled = new WeatherLocationService(clients, Options.Create(new AzureMapsOptions { SubscriptionKey = settings.Value.SubscriptionKey }));
         Check(await disabled.GetAsync(-37.787, 175.279, default) is null && clients.Calls == 2,
             "An unconfigured geocoder leaves the weather fallback available without external requests.");
 

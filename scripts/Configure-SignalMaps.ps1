@@ -26,7 +26,10 @@ try {
     $configuration = if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
     } else { [pscustomobject]@{} }
-    $configuration | Add-Member -NotePropertyName AzureMaps -NotePropertyValue ([pscustomobject]@{ SubscriptionKey = $mapsKey }) -Force
+    if ($null -eq $configuration.AzureMaps) {
+        $configuration | Add-Member -NotePropertyName AzureMaps -NotePropertyValue ([pscustomobject]@{}) -Force
+    }
+    $configuration.AzureMaps | Add-Member -NotePropertyName SubscriptionKey -NotePropertyValue $mapsKey -Force
     $temporaryPath = "$configPath.tmp"
     [IO.File]::WriteAllText($temporaryPath, ($configuration | ConvertTo-Json -Depth 30) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $temporaryPath -Destination $configPath -Force

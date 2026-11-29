@@ -381,6 +381,26 @@ Twelve Data currently makes NZX prices available on its Pro and Venture plans
 or higher. Signal identifies valid NZX tickers on lower plans and reports this
 provider requirement explicitly instead of treating the ticker as invalid.
 
+### Paid API usage limits
+
+Signal caps outbound requests per provider per minute and per UTC day. The daily
+limits persist in `App_Data/paid-api-usage.db` across IIS restarts. Requests with
+bodies also have per-request and daily volume limits. Speech synthesis counts
+generated SSML characters conservatively, and paid model responses have separate
+per-request token ceilings. Cached results consume no outbound allowance.
+
+Set overrides in `appsettings.Production.json` under
+`PaidApiLimits:<provider>:RequestsPerMinute`, `RequestsPerDay`, `UnitsPerDay`,
+or `MaxRequestBytes`. Providers are `SpeechSynthesis`, `SpeechTranscription`,
+`Language`, `Translator`, `Maps`, `MapRendering`, `Foundry`, `MarketData`,
+`Vision`, `ContentSafety`, `DocumentIntelligence`, and `Search`. Daily units
+are SSML characters for synthesis and request-body bytes for other services.
+Set a request count to `0` to block that provider. These are usage limits.
+Provider invoices depend on the configured plan and the operations used.
+
+Device town names and automatic article location lookup are off by default.
+See [device weather location](docs/weather-location.md) for the settings.
+
 ### Google account sign-in
 
 Google sign-in uses a separate OAuth client of type **Web application**. The

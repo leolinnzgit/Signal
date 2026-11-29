@@ -411,7 +411,7 @@ public sealed partial class NewsLocationService(
                 .Where(item => item.LocationExtractedAtUtc is null)
                 .ToArray();
 
-            if (unextracted.Length > 0)
+            if (mapsOptions.Value.NewsLocationLookupEnabled && unextracted.Length > 0)
             {
                 var toProcess = unextracted.Take(30).ToArray();
                 try
@@ -477,6 +477,7 @@ public sealed partial class NewsLocationService(
         TimeSpan timeBudget,
         CancellationToken cancellationToken)
     {
+        if (!mapsOptions.Value.NewsLocationLookupEnabled) return 0;
         var pending = articles.Where(item => item.LocationExtractedAtUtc is null).ToList();
         if (pending.Count == 0) return 0;
 
@@ -510,11 +511,19 @@ public sealed partial class NewsLocationService(
             }
 
             var resolved = new ExtractedLocation?[batch.Length];
+            var completed = new bool[batch.Length];
             var tasks = Enumerable.Range(0, batch.Length).Select(async index =>
             {
                 var name = NormalizeLocationName(extractedNames[index]);
-                if (name is null) return;
-                resolved[index] = await GeocodeAsync(name, budgetCts.Token);
+                try
+                {
+                    if (name is not null) resolved[index] = await GeocodeAsync(name, budgetCts.Token);
+                    completed[index] = true;
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                {
+                    // Retry this article on a later refresh when the provider budget resets.
+                }
             });
 
             try
@@ -528,6 +537,7 @@ public sealed partial class NewsLocationService(
 
             for (var i = 0; i < batch.Length; i++)
             {
+                if (!completed[i]) continue;
                 var article = batch[i];
                 var geo = resolved[i];
                 if (geo is not null && EarthquakeFeed.ValidLocation(geo.Latitude, geo.Longitude))
@@ -701,6 +711,7 @@ public sealed partial class NewsLocationService(
 
     public async Task<ExtractedLocation?> GeocodeAsync(string locationName, CancellationToken cancellationToken)
     {
+        if (!mapsOptions.Value.NewsLocationLookupEnabled) return null;
         var normalized = NormalizeLocationName(locationName);
         if (normalized is null) return null;
 
@@ -748,12 +759,14 @@ public sealed partial class NewsLocationService(
             {
                 try
                 {
-                    var client = clients.CreateClient(GeocodeHttpClientName);
+                    using var client = clients.CreateClient(WeatherLocationService.HttpClientName);
                     var azureUrl = $"https://atlas.microsoft.com/geocode?api-version=2025-01-01&query={Uri.EscapeDataString(normalized)}";
                     using var request = new HttpRequestMessage(HttpMethod.Get, azureUrl);
                     request.Headers.Add("subscription-key", mapsOptions.Value.SubscriptionKey.Trim());
                     request.Headers.Accept.ParseAdd("application/json");
                     using var response = await client.SendAsync(request, cancellationToken);
+                    if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+                        response.EnsureSuccessStatusCode();
                     if (response.IsSuccessStatusCode)
                     {
                         var raw = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -764,7 +777,8 @@ public sealed partial class NewsLocationService(
                 {
                     throw;
                 }
-                catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+                catch (Exception ex) when (ex is HttpRequestException { StatusCode: not System.Net.HttpStatusCode.TooManyRequests }
+                    or JsonException or TaskCanceledException)
                 {
                     logger.LogDebug(ex, "Azure Maps geocoding failed for {Location}.", normalized);
                 }
