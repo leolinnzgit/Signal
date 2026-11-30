@@ -63,6 +63,8 @@ internal static class PaidApiBudgetChecks
             }
             catch (HeadlineAudioUnavailableException error) when (error.Code == "quota") { }
 
+            await CheckFreeTiersAsync(Path.Combine(directory.FullName, "free-usage.db"));
+
             Check(MapRenderingController.ValidAsset("map/tile") && MapRenderingController.ValidAsset("styling/styles/road")
                 && MapRenderingController.ValidAsset("styling/glyphs/Segoe UI Regular/0-255.pbf")
                 && !MapRenderingController.ValidAsset("map/tile/../geocode")
@@ -85,7 +87,34 @@ internal static class PaidApiBudgetChecks
             SqliteConnection.ClearAllPools();
             directory.Delete(recursive: true);
         }
-        Console.WriteLine("Paid API payload, persisted request and volume budgets, Speech SDK and map relay checks passed.");
+        Console.WriteLine("Paid API budgets, free-tier exemptions, payload limits, Speech SDK and map relay checks passed.");
+    }
+
+    private static async Task CheckFreeTiersAsync(string path)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Speech:FreeTier"] = "true",
+            ["AzureTranslator:FreeTier"] = "true",
+            ["PaidApiLimits:Translator:RequestsPerDay"] = "0",
+            ["PaidApiLimits:Translator:MaxRequestBytes"] = "80",
+            ["PaidApiLimits:Vision:FreeTier"] = "true"
+        }).Build();
+        var budget = new PaidApiBudget(path, configuration, NullLogger<PaidApiBudget>.Instance);
+        var exhausted = new PaidApiLimits(0, 0, 0, 80);
+        foreach (var api in new[] { PaidApi.SpeechSynthesis, PaidApi.SpeechTranscription, PaidApi.Translator, PaidApi.Vision })
+            Check(budget.TryReserve(api, 20, exhausted, out var retryAfter) && retryAfter == 0,
+                $"Free-tier {api} must bypass the local request and volume caps.");
+        Check(!budget.TryReserve(PaidApi.Foundry, 20, exhausted, out _),
+            "An API without a verified free tier must still enforce its usage caps.");
+
+        var upstream = new CountingProvider();
+        using var client = new HttpClient(new PaidApiBudgetHandler(budget, PaidApi.Translator) { InnerHandler = upstream });
+        using var allowed = await client.PostAsync("https://example.test", JsonContent.Create(new { text = "small" }));
+        using var oversized = await client.PostAsync("https://example.test", JsonContent.Create(new { text = new string('x', 200) }));
+        Check(allowed.IsSuccessStatusCode && oversized.StatusCode == HttpStatusCode.RequestEntityTooLarge && upstream.Calls == 1,
+            "Free-tier traffic must reach the provider while retaining its request payload limit.");
+        Check(!File.Exists(path), "Free-tier traffic must never open the paid usage database.");
     }
 
     private static void Check(bool result, string message)

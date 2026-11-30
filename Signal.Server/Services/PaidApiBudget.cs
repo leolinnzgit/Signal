@@ -32,6 +32,20 @@ internal sealed class PaidApiBudget(string path, IConfiguration configuration, I
     }.ToString();
     private volatile bool initialized;
 
+    private bool IsFreeTier(PaidApi api)
+    {
+        var resourceSection = api switch
+        {
+            PaidApi.SpeechSynthesis or PaidApi.SpeechTranscription => AzureSpeechOptions.SectionName,
+            PaidApi.Translator => AzureTranslatorOptions.SectionName,
+            _ => null
+        };
+        return IsEnabled($"PaidApiLimits:{api}:FreeTier")
+            || (resourceSection is not null && IsEnabled($"{resourceSection}:FreeTier"));
+
+        bool IsEnabled(string key) => bool.TryParse(configuration[key], out var enabled) && enabled;
+    }
+
     internal PaidApiLimits Limits(PaidApi api)
     {
         var defaults = api switch
@@ -66,6 +80,12 @@ internal sealed class PaidApiBudget(string path, IConfiguration configuration, I
     internal bool TryReserve(PaidApi api, int units, PaidApiLimits limits, out int retryAfter,
         DateTimeOffset? utcNow = null)
     {
+        if (IsFreeTier(api))
+        {
+            retryAfter = 0;
+            return true;
+        }
+
         var seconds = (utcNow ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
         var minute = seconds / 60;
         var day = seconds / 86_400;

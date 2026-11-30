@@ -383,7 +383,7 @@ provider requirement explicitly instead of treating the ticker as invalid.
 
 ### Paid API usage limits
 
-Signal caps outbound requests per provider per minute and per UTC day. The daily
+Signal caps outbound requests to paid APIs per provider per minute and per UTC day. The daily
 limits persist in `App_Data/paid-api-usage.db` across IIS restarts. Requests with
 bodies also have per-request and daily volume limits. Speech synthesis counts
 generated SSML characters conservatively, and paid model responses have separate
@@ -395,8 +395,14 @@ or `MaxRequestBytes`. Providers are `SpeechSynthesis`, `SpeechTranscription`,
 `Language`, `Translator`, `Maps`, `MapRendering`, `Foundry`, `MarketData`,
 `Vision`, `ContentSafety`, `DocumentIntelligence`, and `Search`. Daily units
 are SSML characters for synthesis and request-body bytes for other services.
-Set a request count to `0` to block that provider. These are usage limits.
-Provider invoices depend on the configured plan and the operations used.
+Set a request count to `0` to block paid calls to that provider. Provider invoices
+depend on the configured plan and the operations used.
+
+For verified Azure F0 resources, set `Speech:FreeTier` or `AzureTranslator:FreeTier`
+to `true`. The Speech setting covers synthesis and transcription. For another
+provider with a verified free-only plan, set `PaidApiLimits:<provider>:FreeTier`
+to `true`. Free tiers follow the provider's own quotas. Per-request payload limits
+and feature access checks still apply.
 
 Device town names and automatic article location lookup are off by default.
 See [device weather location](docs/weather-location.md) for the settings.
@@ -414,7 +420,7 @@ F0 resource. Signed-in accounts can then use it without a grant. The AI lookup
 and translation fallback has a separate grant from Signal Bot and Product Watch
 AI. When F0 is exhausted, accounts without fallback permission see a quota
 message. Signal checks access on outbound calls, including background jobs, and
-applies the same provider usage limits to every account.
+shares each paid provider's usage allowance across accounts.
 
 ### Google account sign-in
 

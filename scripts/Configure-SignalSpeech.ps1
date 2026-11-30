@@ -2,7 +2,8 @@ param(
     [string]$Region = "",
     [string]$SitePath = "C:\sites\SignalHost",
     [string]$EnglishVoice = "en-NZ-MollyNeural",
-    [string]$ChineseVoice = "zh-TW-HsiaoChenNeural"
+    [string]$ChineseVoice = "zh-TW-HsiaoChenNeural",
+    [switch]$FreeTier
 )
 
 $ErrorActionPreference = "Stop"
@@ -18,6 +19,9 @@ Write-Host "The key will be hidden and saved only in the private IIS configurati
 if ([string]::IsNullOrWhiteSpace($Region)) { $Region = Read-Host "Speech resource region (for example australiaeast)" }
 $Region = $Region.Trim().ToLowerInvariant()
 if ($Region -cnotmatch '^[a-z][a-z0-9]{1,39}$') { throw "Copy the Region identifier, such as australiaeast, rather than an endpoint URL." }
+if (-not $PSBoundParameters.ContainsKey('FreeTier')) {
+    $FreeTier = (Read-Host "Is this Speech resource on the Free F0 tier? (y/N)") -match '^y(es)?$'
+}
 
 $secureKey = Read-Host "Azure Speech Key 1" -AsSecureString
 $keyPointer = [IntPtr]::Zero
@@ -47,6 +51,7 @@ try {
         Region = $Region
         EnglishVoice = $EnglishVoice
         ChineseVoice = $ChineseVoice
+        FreeTier = [bool]$FreeTier
     }
     if ($configuration.Speech -and $configuration.Speech.PSObject.Properties['Prewarm']) {
         $speechSettings['Prewarm'] = [bool]$configuration.Speech.Prewarm

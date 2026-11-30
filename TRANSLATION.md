@@ -39,11 +39,13 @@ dotnet user-secrets set "AzureTranslator:Region" "YOUR_REGION" --project Signal.
 For a verified Azure Translator F0 resource, pass `-FreeTier` to
 `scripts/Configure-SignalTranslator.ps1` or set `AzureTranslator:FreeTier` to
 `true` in IIS production settings. This makes direct translation available to
-every signed-in account. The setup script defaults to requiring a grant for a
+every signed-in account under Azure's F0 quota. Signal's usage counters apply to
+paid Translator resources. The setup script defaults to requiring a grant for a
 new key unless `-FreeTier` is supplied.
 
 Equivalent server environment variables are `AzureTranslator__Key`,
-`AzureTranslator__Region`, and optional `AzureTranslator__Endpoint`. Credentials
+`AzureTranslator__Region`, `AzureTranslator__FreeTier`, and optional
+`AzureTranslator__Endpoint`. Credentials
 are never sent to the browser. Without a key, Translate explains that Azure
 Translator has not been configured and keeps the original article visible.
 Articles whose full text cannot be extracted cannot be translated.

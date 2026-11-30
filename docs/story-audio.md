@@ -89,7 +89,8 @@ voice availability varies by browser and device.
 3. Select **Review + create**, then **Create**. After deployment, go to the resource.
 4. Open **Keys and Endpoint**. Find **Key 1** and the **Region** identifier.
 5. On the Signal server PC, double-click **Configure Signal Speech.cmd** at the
-   repository root. Enter the region, then paste Key 1 into its hidden prompt.
+   repository root. Enter the region, confirm the resource is Free F0 if applicable,
+   then paste Key 1 into its hidden prompt.
    The command verifies the key and voices before changing anything. It saves
    the settings in `C:\sites\SignalHost\appsettings.Production.json`, preserves
    other settings, and restarts Signal. The key stays out of the source and client.
@@ -102,11 +103,13 @@ The equivalent PowerShell command is:
 powershell -NoProfile -ExecutionPolicy Bypass -File ".\scripts\Configure-SignalSpeech.ps1"
 ```
 
+Pass `-FreeTier` for a verified F0 resource so Azure enforces its usage quota directly.
 For an alternate IIS directory, pass `-SitePath`. For different default voices,
 pass `-EnglishVoice` and/or `-ChineseVoice` using Azure voice short names. Both
 must be available standard neural English/Chinese voices in your chosen region.
 ASP.NET Core can also read `Speech__Provider`, `Speech__Key`, `Speech__Region`,
-`Speech__EnglishVoice`, and `Speech__ChineseVoice` from server environment variables.
+`Speech__EnglishVoice`, `Speech__ChineseVoice`, and `Speech__FreeTier` from server
+environment variables.
 For local development, use .NET user secrets rather than putting keys in source.
 
 New clips are grouped into SSML requests (at most 4,000 characters and 50 voices),
