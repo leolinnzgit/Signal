@@ -401,6 +401,15 @@ Provider invoices depend on the configured plan and the operations used.
 Device town names and automatic article location lookup are off by default.
 See [device weather location](docs/weather-location.md) for the settings.
 
+### Paid API access
+
+Set `PaidApiAccess:AdministratorUserId` in the IIS production configuration to
+the existing, verified administrator account's Signal user ID. The administrator
+can grant or revoke access for verified accounts by email in **Account Settings
+→ Paid API access**. New accounts start with free APIs. Access is checked on
+outbound paid calls, including calls made for an account by background jobs.
+Provider usage limits apply to every authorized account.
+
 ### Google account sign-in
 
 Google sign-in uses a separate OAuth client of type **Web application**. The

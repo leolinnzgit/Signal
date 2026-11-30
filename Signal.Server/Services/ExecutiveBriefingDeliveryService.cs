@@ -64,7 +64,8 @@ public sealed class ExecutiveBriefingDeliveryService(
     AzureTranslatorService translator,
     IConfiguration configuration,
     ILogger<ExecutiveBriefingDeliveryService> logger,
-    AudioTopicThreadService? audioThreads = null)
+    AudioTopicThreadService? audioThreads = null,
+    PaidApiAccess? access = null)
 {
     private static readonly Regex TimeRegex = new(
         @"^([01]?\d|2[0-3]):([0-5]\d)$",
@@ -307,6 +308,7 @@ public sealed class ExecutiveBriefingDeliveryService(
         CancellationToken cancellationToken,
         DateTimeOffset? utcNowOverride = null)
     {
+        using var owner = access?.ForBackgroundUser(userId);
         var now = utcNowOverride ?? DateTimeOffset.UtcNow;
         var user = await database.Users
             .AsNoTracking()

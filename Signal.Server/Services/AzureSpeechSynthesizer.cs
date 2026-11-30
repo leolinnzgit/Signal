@@ -17,15 +17,19 @@ internal interface IAzureSpeechStreamer
     Task<TimeSpan> StreamAsync(string ssml, Func<byte[], CancellationToken, Task> write, Action<string, ulong> bookmark, CancellationToken token);
 }
 
-internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> options, PaidApiBudget? budget = null) : IAzureSpeechSynthesizer, IAzureSpeechStreamer
+internal sealed class AzureSpeechSynthesizer(
+    IOptions<AzureSpeechOptions> options, PaidApiBudget? budget = null, PaidApiAccess? access = null)
+    : IAzureSpeechSynthesizer, IAzureSpeechStreamer
 {
     private long quotaRetryAt;
     private static HeadlineAudioUnavailableException QuotaFailure() =>
         new("quota", "Azure's Speech allowance or request limit has been reached. Wait a minute and try again, or use Browser voice.");
 
-    private void CheckQuota(string ssml, CancellationToken token)
+    private async Task CheckQuotaAsync(string ssml, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if (access is not null && !await access.CanUseAsync(token))
+            throw new HeadlineAudioUnavailableException("access", PaidApiAccess.DeniedMessage);
         if (Environment.TickCount64 < Interlocked.Read(ref quotaRetryAt)) throw QuotaFailure();
         if (budget is null) return;
         var limits = budget.Limits(PaidApi.SpeechSynthesis);
@@ -39,7 +43,7 @@ internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> option
     {
         var settings = options.Value;
         settings.Validate();
-        CheckQuota(ssml, token);
+        await CheckQuotaAsync(ssml, token);
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
         config.SetSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Audio16Khz32KBitRateMonoMp3);
         using var synth = new SpeechSynthesizer(config, null);
@@ -91,7 +95,7 @@ internal sealed class AzureSpeechSynthesizer(IOptions<AzureSpeechOptions> option
     {
         var settings = options.Value;
         settings.Validate();
-        CheckQuota(ssml, cancellationToken);
+        await CheckQuotaAsync(ssml, cancellationToken);
         var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
         config.SetSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Raw16Khz16BitMonoPcm);
         // A null output collects PCM without playing anything on the IIS server.

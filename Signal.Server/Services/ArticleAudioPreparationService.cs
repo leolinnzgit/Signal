@@ -8,7 +8,8 @@ public sealed class ArticleAudioPreparationService(
     IServiceScopeFactory scopeFactory,
     HeadlineAudioService audio,
     IWebHostEnvironment environment,
-    ILogger<ArticleAudioPreparationService> logger) : BackgroundService, IArticleAudioPrewarmer
+    ILogger<ArticleAudioPreparationService> logger,
+    PaidApiAccess? access = null) : BackgroundService, IArticleAudioPrewarmer
 {
     private readonly ArticleAudioPreparationQueue queue = new();
     private readonly SemaphoreSlim available = new(0, 1);
@@ -18,9 +19,11 @@ public sealed class ArticleAudioPreparationService(
 
     public void Enqueue(string url, string title, string summary)
     {
+        var ownerId = access?.CurrentUserId;
+        if (access is not null && ownerId is null) return;
         if (!Enabled || string.IsNullOrWhiteSpace(title) || title.Length > 1000 || url.Length > 2048 || summary.Length > 4000
             || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != "https" || !string.IsNullOrEmpty(uri.UserInfo)) return;
-        var job = new ArticleAudioPreparationJob(url, title, summary) {
+        var job = new ArticleAudioPreparationJob(url, title, summary, ownerId) {
             // Headline briefings keep the full title; article reading uses smaller parts.
             Parts = new[] { title }.Concat(ArticleNarrationParts.SplitText(title, audio.ArticlePartLength))
                 .Append(HeadlineAudioService.BriefingCompleteMessage).Distinct().ToArray()
@@ -48,6 +51,12 @@ public sealed class ArticleAudioPreparationService(
                 }
                 try
                 {
+                    using var owner = access?.ForBackgroundUser(job.OwnerId);
+                    if (access is not null && !await access.CanUseAsync(stoppingToken))
+                    {
+                        queue.Complete(job, prepared: false);
+                        continue;
+                    }
                     if (job.Article && !job.Extracted) await ExtractAsync(job, stoppingToken);
                     var batch = job.Parts.Skip(job.Index).Take(4).ToArray();
                     var ready = await audio.TryPrepareInBackgroundAsync(new HeadlineAudioRequest(batch, 3), stoppingToken);
@@ -96,13 +105,20 @@ public sealed class ArticleAudioPreparationService(
         await using var scope = scopeFactory.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
         var cutoff = DateTime.UtcNow.AddDays(-1);
-        var latest = await database.StoredNewsArticles.AsNoTracking()
-            .Where(article => article.LastSeenAtUtc >= cutoff)
+        var administratorId = access?.AdministratorId;
+        var grantedIds = PaidApiAccess.GrantedUserIds(database);
+        var articles = database.StoredNewsArticles.AsNoTracking().Where(article => article.LastSeenAtUtc >= cutoff);
+        if (access is not null)
+            articles = articles.Where(article => article.UserId == administratorId || grantedIds.Contains(article.UserId));
+        var latest = await articles
             .OrderByDescending(article => article.PublishedAtUtc).ThenByDescending(article => article.Id)
-            .Select(article => new { article.Url, article.Title, article.Summary }).Take(512).ToArrayAsync(token);
+            .Select(article => new { article.UserId, article.Url, article.Title, article.Summary }).Take(512).ToArrayAsync(token);
         // Restore the newest stories first without carrying tracked database entities.
         foreach (var article in latest.DistinctBy(article => article.Url).Take(128))
+        {
+            using var owner = access?.ForBackgroundUser(article.UserId);
             Enqueue(article.Url, article.Title, article.Summary);
+        }
     }
 
     private async Task ExtractAsync(ArticleAudioPreparationJob job, CancellationToken token)

@@ -2,10 +2,13 @@ using System.Text.Json;
 
 namespace Signal.Server.Services;
 
-public sealed class HeadlineAudioHealthCheck(HeadlineAudioService audio, ArticleAudioStreamService streams, IWebHostEnvironment environment, ILogger<HeadlineAudioHealthCheck> logger) : BackgroundService
+public sealed class HeadlineAudioHealthCheck(
+    HeadlineAudioService audio, ArticleAudioStreamService streams, IWebHostEnvironment environment,
+    ILogger<HeadlineAudioHealthCheck> logger, PaidApiAccess? access = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        using var owner = access?.ForBackgroundUser(access.AdministratorId);
         var succeeded = false;
         string? error = null;
         bool? streamSucceeded = null;

@@ -67,7 +67,8 @@ public sealed record MinuteForecastResult(
 public sealed class AzureMapsWeatherService(
     IOptions<AzureMapsOptions> options,
     IHttpClientFactory clients,
-    IMemoryCache cache)
+    IMemoryCache cache,
+    PaidApiAccess? access = null)
 {
     public const string HttpClientName = "AzureMapsWeather";
     // Azure Maps' free tier is shared by alerts (polled by the background disaster monitor every minute),
@@ -88,6 +89,8 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return new(false, "Azure Maps has not been configured yet.", [], DateTime.UtcNow);
+        if (access is not null && !await access.CanUseAsync(token))
+            return new(false, PaidApiAccess.DeniedMessage, [], DateTime.UtcNow);
 
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             return new(false, "Invalid location coordinates.", [], DateTime.UtcNow);
@@ -143,6 +146,8 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return EmptyConditions("Azure Maps has not been configured yet.");
+        if (access is not null && !await access.CanUseAsync(token))
+            return EmptyConditions(PaidApiAccess.DeniedMessage);
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             return EmptyConditions("Invalid location coordinates.");
 
@@ -203,6 +208,8 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return EmptyMinuteForecast("Azure Maps has not been configured yet.");
+        if (access is not null && !await access.CanUseAsync(token))
+            return EmptyMinuteForecast(PaidApiAccess.DeniedMessage);
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             return EmptyMinuteForecast("Invalid location coordinates.");
 

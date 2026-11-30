@@ -39,7 +39,7 @@ public sealed class MapRenderingController(
             {
                 if (upstream.Headers.RetryAfter is { } retryAfter)
                     Response.Headers.RetryAfter = retryAfter.ToString();
-                return StatusCode((int)upstream.StatusCode is 404 or 429 ? (int)upstream.StatusCode : 502);
+                return StatusCode((int)upstream.StatusCode is 403 or 404 or 429 ? (int)upstream.StatusCode : 502);
             }
 
             var mediaType = upstream.Content.Headers.ContentType?.MediaType;

@@ -4,7 +4,7 @@ using Signal.Server.Data;
 
 namespace Signal.Server.Services;
 
-public sealed class EarthquakeMonitor(IServiceScopeFactory scopes, ILogger<EarthquakeMonitor> logger) : BackgroundService
+public sealed class EarthquakeMonitor(IServiceScopeFactory scopes, ILogger<EarthquakeMonitor> logger, PaidApiAccess? access = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -35,6 +35,7 @@ public sealed class EarthquakeMonitor(IServiceScopeFactory scopes, ILogger<Earth
         {
             try
             {
+                using var owner = access?.ForBackgroundUser(device.UserId);
                 var result = await feed.GetAsync(device, ct);
                 foreach (var warning in result.Warnings) logger.LogWarning("Disaster device {DeviceId}: {Warning}", device.Id, warning);
                 HashSet<string> seen;

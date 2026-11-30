@@ -127,7 +127,7 @@ internal sealed class PaidApiBudget(string path, IConfiguration configuration, I
     }
 }
 
-internal sealed class PaidApiBudgetHandler(PaidApiBudget budget, PaidApi api) : DelegatingHandler
+internal sealed class PaidApiBudgetHandler(PaidApiBudget budget, PaidApi api, PaidApiAccess? access = null) : DelegatingHandler
 {
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
@@ -135,6 +135,8 @@ internal sealed class PaidApiBudgetHandler(PaidApiBudget budget, PaidApi api) : 
         // MarketDataService uses the same client for its unkeyed Yahoo fallback.
         if (api == PaidApi.MarketData && request.RequestUri?.Host == "query1.finance.yahoo.com")
             return await base.SendAsync(request, token);
+        if (access is not null && !await access.CanUseAsync(token))
+            return Rejected(HttpStatusCode.Forbidden, PaidApiAccess.DeniedMessage);
 
         var limits = budget.Limits(api);
         var units = 0;
@@ -171,5 +173,6 @@ internal sealed class PaidApiBudgetHandler(PaidApiBudget budget, PaidApi api) : 
 internal static class PaidApiBudgetRegistration
 {
     internal static IHttpClientBuilder WithPaidApiBudget(this IHttpClientBuilder client, PaidApi api) =>
-        client.AddHttpMessageHandler(services => new PaidApiBudgetHandler(services.GetRequiredService<PaidApiBudget>(), api));
+        client.AddHttpMessageHandler(services => new PaidApiBudgetHandler(
+            services.GetRequiredService<PaidApiBudget>(), api, services.GetRequiredService<PaidApiAccess>()));
 }

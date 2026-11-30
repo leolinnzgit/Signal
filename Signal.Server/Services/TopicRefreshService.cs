@@ -16,7 +16,8 @@ public sealed class TopicRefreshService(
     TripwireEvaluatorService? tripwireEvaluator = null,
     MarketDataService? marketData = null,
     AudioTopicThreadService? audioThreads = null,
-    NewsLocationService? newsLocations = null)
+    NewsLocationService? newsLocations = null,
+    PaidApiAccess? access = null)
 {
     private const int ProviderConcurrency = 8;
     private const int TopicsPerProviderBatch = 8;
@@ -64,6 +65,7 @@ public sealed class TopicRefreshService(
         CancellationToken cancellationToken,
         bool requireDue = false)
     {
+        using var owner = access?.ForBackgroundUser(userId);
         var userLock = UserLocks.GetOrAdd(userId, _ => new SemaphoreSlim(1, 1));
         await userLock.WaitAsync(cancellationToken);
         try

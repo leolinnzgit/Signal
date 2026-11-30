@@ -42,7 +42,8 @@ public sealed partial class NewsLocationService(
     IOptions<AzureMapsOptions> mapsOptions,
     ILogger<NewsLocationService> logger,
     MicrosoftFoundryService? foundry = null,
-    AzureLanguageEntityService? entityService = null)
+    AzureLanguageEntityService? entityService = null,
+    PaidApiAccess? access = null)
 {
     public const string GeocodeHttpClientName = "news-location-geocode";
     private const int ExtractionBatchSize = 20;
@@ -718,7 +719,8 @@ public sealed partial class NewsLocationService(
         if (TryLookupBuiltIn(normalized, out var builtIn) && builtIn is not null)
             return builtIn;
 
-        var cacheKey = $"news-geocode:{normalized.ToLowerInvariant()}";
+        var allowAzure = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(cancellationToken));
+        var cacheKey = $"news-geocode:{allowAzure}:{normalized.ToLowerInvariant()}";
         if (cache.TryGetValue(cacheKey, out CachedGeocodeEntry? cached) && cached is not null)
             return cached.Location;
 
@@ -755,7 +757,7 @@ public sealed partial class NewsLocationService(
             }
 
             // 2. Azure Maps Geocoding fallback if configured
-            if (result is null && mapsOptions.Value.Enabled)
+            if (result is null && allowAzure)
             {
                 try
                 {

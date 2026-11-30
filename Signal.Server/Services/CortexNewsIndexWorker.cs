@@ -11,7 +11,8 @@ internal sealed class CortexNewsIndexWorker(
     IHttpClientFactory clients,
     IOptions<CortexNewsOptions> options,
     ICortexNewsEmbeddings embeddings,
-    ILogger<CortexNewsIndexWorker> logger) : BackgroundService
+    ILogger<CortexNewsIndexWorker> logger,
+    PaidApiAccess access) : BackgroundService
 {
     internal const string IndexClient = "CortexNewsIndex";
     private static readonly string[] PublicFeeds =
@@ -57,6 +58,8 @@ internal sealed class CortexNewsIndexWorker(
 
     private async Task RefreshAsync(CortexNewsOptions settings, CancellationToken token)
     {
+        using var owner = access.ForBackgroundUser(access.AdministratorId);
+        if (!await access.CanUseAsync(token)) return;
         using var scope = services.CreateScope();
         var news = scope.ServiceProvider.GetRequiredService<NewsService>();
         var now = DateTimeOffset.UtcNow;

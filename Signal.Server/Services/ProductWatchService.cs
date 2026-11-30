@@ -126,7 +126,8 @@ public sealed class ProductWatchService(
     NewsService newsService,
     PushNotificationService? pushNotifications,
     ILogger<ProductWatchService> logger,
-    AzureContentSafetyService? contentSafety = null)
+    AzureContentSafetyService? contentSafety = null,
+    PaidApiAccess? access = null)
 {
     public const string DefaultModel = "gpt-6.1-sol";
     public const int MaxWatchedProductsPerUser = 30;
@@ -328,6 +329,7 @@ public sealed class ProductWatchService(
         CancellationToken cancellationToken,
         string? oneOffPrompt = null)
     {
+        using var owner = access?.ForBackgroundUser(userId);
         var item = await database.ProductWatches
             .SingleOrDefaultAsync(w => w.Id == watchId && w.UserId == userId, cancellationToken)
             ?? throw new KeyNotFoundException("Product watch item was not found.");
@@ -718,9 +720,16 @@ public sealed class ProductWatchService(
         }
 
         var now = utcNowOverride ?? DateTime.UtcNow;
-        var dueItems = await database.ProductWatches
+        var eligible = database.ProductWatches
             .AsNoTracking()
-            .Where(w => w.Enabled && w.Frequency != "manual" && w.NextCheckAtUtc != null && w.NextCheckAtUtc <= now)
+            .Where(w => w.Enabled && w.Frequency != "manual" && w.NextCheckAtUtc != null && w.NextCheckAtUtc <= now);
+        if (access is not null)
+        {
+            var adminId = access.AdministratorId;
+            var grants = PaidApiAccess.GrantedUserIds(database);
+            eligible = eligible.Where(item => item.UserId == adminId || grants.Contains(item.UserId));
+        }
+        var dueItems = await eligible
             .OrderBy(w => w.NextCheckAtUtc)
             .Select(w => new { w.Id, w.UserId })
             .Take(5)

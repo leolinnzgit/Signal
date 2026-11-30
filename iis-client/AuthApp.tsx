@@ -1762,6 +1762,80 @@ function ArticleComments({ article, onOpenCommunity, composerLast = false, onTot
   );
 }
 
+function PaidApiAccessPanel() {
+  const [status, setStatus] = useState<{ isAdmin: boolean; hasPaidAccess: boolean }>();
+  const [grants, setGrants] = useState<{ id: string; email: string }[]>([]);
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ message: string; error: boolean }>();
+
+  useEffect(() => {
+    let active = true;
+    getJson<{ isAdmin: boolean; hasPaidAccess: boolean }>("/api/paid-api-access").then(async access => {
+      if (!active) return;
+      if (access.isAdmin) {
+        const users = await getJson<{ id: string; email: string }[]>("/api/paid-api-access/grants");
+        if (active) setGrants(users);
+      }
+      if (active) setStatus(access);
+    }).catch(() => {
+      if (active) setFeedback({ message: "Could not load paid API access.", error: true });
+    });
+    return () => { active = false; };
+  }, []);
+
+  async function grant(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      const account = await postJson<{ id: string; email: string }>("/api/paid-api-access/grants", { email: email.trim() });
+      setGrants(items => [...items.filter(item => item.id !== account.id), account].sort((a, b) => a.email.localeCompare(b.email)));
+      setEmail("");
+      setFeedback({ message: `Paid API access granted to ${account.email}.`, error: false });
+    } catch (error) {
+      setFeedback({ message: error instanceof Error ? error.message : "Could not grant paid API access.", error: true });
+    } finally { setBusy(false); }
+  }
+
+  async function revoke(account: { id: string; email: string }) {
+    setBusy(true);
+    setFeedback(undefined);
+    try {
+      await deleteJson<void>(`/api/paid-api-access/grants/${encodeURIComponent(account.id)}`);
+      setGrants(items => items.filter(item => item.id !== account.id));
+      setFeedback({ message: `Paid API access revoked for ${account.email}.`, error: false });
+    } catch (error) {
+      setFeedback({ message: error instanceof Error ? error.message : "Could not revoke paid API access.", error: true });
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="api-keys-settings" aria-labelledby="paid-api-access-title">
+      <div className="api-keys-header">
+        <h3 id="paid-api-access-title">Paid API access</h3>
+        {status && <p>{status.isAdmin ? "Administrator · Paid APIs enabled" : status.hasPaidAccess ? "Paid APIs enabled" : "Free APIs only"}</p>}
+      </div>
+      {status?.isAdmin && <>
+        <form className="api-key-create-form" onSubmit={grant}>
+          <input type="email" aria-label="Signal account email" placeholder="Signal account email" value={email}
+            onChange={event => setEmail(event.target.value)} maxLength={254} required disabled={busy} />
+          <button type="submit" disabled={busy || !email.trim()}>Grant access</button>
+        </form>
+        {grants.length === 0 ? <p className="api-keys-empty">No other accounts have paid access.</p> :
+          <ul className="api-key-list">
+            {grants.map(account => <li key={account.id}>
+              <div className="api-key-meta">{account.email}</div>
+              <button type="button" className="api-key-revoke" disabled={busy}
+                aria-label={`Revoke paid API access for ${account.email}`} onClick={() => void revoke(account)}>Revoke</button>
+            </li>)}
+          </ul>}
+      </>}
+      {feedback && <p className={feedback.error ? "auth-error" : "auth-notice"} role={feedback.error ? "alert" : "status"}>{feedback.message}</p>}
+    </section>
+  );
+}
+
 function AccountPanel({
   user,
   googleAvailable,
@@ -2023,6 +2097,7 @@ function AccountPanel({
               : "Account emails are currently written to Signal's local mail-drop."}</p>
           </div>
         </div>
+        <PaidApiAccessPanel />
         <section className="api-keys-settings" aria-labelledby="api-keys-title">
           <div className="api-keys-header">
             <h3 id="api-keys-title">API access</h3>

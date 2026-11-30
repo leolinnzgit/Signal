@@ -19,14 +19,15 @@ public sealed class EarthquakesController(
     DisasterFeed disasters,
     DisasterAlertFeed alerts,
     IOptions<AzureMapsOptions> mapsOptions,
-    AzureMapsWeatherService? weather = null) : ControllerBase
+    AzureMapsWeatherService? weather = null,
+    PaidApiAccess? access = null) : ControllerBase
 {
     [HttpGet("config")]
-    public IActionResult Config()
+    public async Task<IActionResult> Config(CancellationToken token)
     {
         return Ok(new
         {
-            azureMapsConfigured = mapsOptions.Value.Enabled
+            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(token))
         });
     }
 
@@ -176,7 +177,7 @@ public sealed class EarthquakesController(
 
         return Ok(new
         {
-            azureMapsConfigured = mapsOptions.Value.Enabled,
+            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(ct)),
             source = geoNet ? "GeoNet" : "USGS",
             events,
             disasters = disasterEvents,

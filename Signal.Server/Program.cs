@@ -9,6 +9,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Signal.Server.Controllers;
 using Signal.Server.Data;
 using Signal.Server.Models;
 using Signal.Server.Services;
@@ -127,7 +128,12 @@ builder.Services.AddAuthentication()
     .AddScheme<ApiKeyAuthenticationOptions, ApiKeyAuthenticationHandler>(
         ApiKeyAuthenticationDefaults.AuthenticationScheme,
         _ => { });
-builder.Services.AddAuthorization(ApiKeyAuthorization.Configure);
+builder.Services.AddAuthorization(options =>
+{
+    ApiKeyAuthorization.Configure(options);
+    options.AddPolicy(PaidApiAccessController.BrowserAccountPolicy, policy =>
+        policy.AddAuthenticationSchemes(IdentityConstants.ApplicationScheme).RequireAuthenticatedUser());
+});
 builder.Services.AddRateLimiter(SignalRateLimiting.Configure);
 builder.Services.AddRateLimiter(options => options.AddPolicy("audio", context => RateLimitPartition.GetFixedWindowLimiter(
     context.User.Identity?.Name ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -144,6 +150,8 @@ builder.Services.AddRateLimiter(options => options.AddPolicy("watch-poll", conte
     context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
     _ => new FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1), QueueLimit = 0, AutoReplenishment = true })));
 builder.Services.AddMemoryCache();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddSingleton<PaidApiAccess>();
 builder.Services.AddSingleton(services => new PaidApiBudget(
     Path.Combine(dataDirectory, "paid-api-usage.db"), builder.Configuration,
     services.GetRequiredService<ILogger<PaidApiBudget>>()));

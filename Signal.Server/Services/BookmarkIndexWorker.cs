@@ -9,12 +9,14 @@ internal sealed class BookmarkIndexWorker(
     IHttpClientFactory clients,
     IOptions<CortexNewsOptions> options,
     ICortexNewsEmbeddings embeddings,
-    ILogger<BookmarkIndexWorker> logger) : BackgroundService
+    ILogger<BookmarkIndexWorker> logger,
+    PaidApiAccess access) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var settings = options.Value;
-        if (!settings.CanSearchBookmarks || string.IsNullOrWhiteSpace(settings.AdminKey) || !embeddings.IsAvailable)
+        if (!settings.CanSearchBookmarks || string.IsNullOrWhiteSpace(settings.AdminKey)
+            || !embeddings.IsAvailable || string.IsNullOrEmpty(access.AdministratorId))
             return;
 
         await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
@@ -41,12 +43,15 @@ internal sealed class BookmarkIndexWorker(
 
     private async Task RefreshAsync(CortexNewsOptions settings, CancellationToken token)
     {
+        var administratorId = access.AdministratorId;
+        using var owner = access.ForBackgroundUser(administratorId);
         await using var scope = services.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
+        var grantedIds = PaidApiAccess.GrantedUserIds(database);
 
         var bookmarkedRows = await database.StoredNewsArticles
             .AsNoTracking()
-            .Where(a => a.IsBookmarked)
+            .Where(a => a.IsBookmarked && (a.UserId == administratorId || grantedIds.Contains(a.UserId)))
             .OrderByDescending(a => a.BookmarkedAtUtc ?? a.LastSeenAtUtc)
             .Take(settings.MaxBookmarksPerIndex)
             .ToArrayAsync(token);

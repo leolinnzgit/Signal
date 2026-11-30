@@ -181,7 +181,8 @@ public sealed record FoundryChatResult(string Content, string Model, FoundryChat
 public sealed class MicrosoftFoundryService(
     IOptions<MicrosoftFoundryOptions> options,
     IHttpClientFactory clients,
-    ILogger<MicrosoftFoundryService> logger)
+    ILogger<MicrosoftFoundryService> logger,
+    PaidApiAccess? access = null)
 {
     public const string HttpClientName = "MicrosoftFoundry";
     private const int MaxResponseBytes = 1_048_576;
@@ -208,6 +209,9 @@ public sealed class MicrosoftFoundryService(
         FoundryChatOptions? chatOptions = null,
         CancellationToken token = default)
     {
+        if (access is not null && !await access.CanUseAsync(token))
+            throw new FoundryServiceException(PaidApiAccess.DeniedMessage, StatusCodes.Status403Forbidden);
+
         if (!Enabled)
         {
             throw new FoundryServiceException(

@@ -14,6 +14,8 @@ using Signal.Server.Models;
 using Signal.Server.Services;
 
 if (args.FirstOrDefault() == "--cortex-news-only") { await CortexNewsChecks.RunAsync(args.ElementAtOrDefault(1)); return; }
+await PaidApiAccessChecks.RunAsync();
+if (args.Contains("--paid-access-only")) return;
 await PaidApiBudgetChecks.RunAsync();
 if (args.Contains("--paid-api-only"))
 {

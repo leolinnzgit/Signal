@@ -8,12 +8,14 @@ public interface IArticleAudioPrewarmer
     void Enqueue(string url, string title, string summary);
 }
 
-internal sealed class ArticleAudioPreparationJob(string url, string title, string summary)
+internal sealed class ArticleAudioPreparationJob(string url, string title, string summary, string? ownerId = null)
 {
     internal string Url { get; } = url;
     internal string Title { get; } = title;
     internal string Summary { get; } = summary;
-    internal string Key { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url + "\n" + title + "\n" + summary)));
+    internal string? OwnerId { get; } = ownerId;
+    internal string Key { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        ownerId + "\n" + url + "\n" + title + "\n" + summary)));
     internal string[] Parts { get; set; } = [title];
     internal int Index { get; set; }
     internal bool Article { get; set; }
@@ -70,11 +72,12 @@ internal sealed class ArticleAudioPreparationQueue(int capacity = 128)
         articles.Remove(node);
         return node.Value;
     }
-    internal void Complete(ArticleAudioPreparationJob job)
+    internal void Complete(ArticleAudioPreparationJob job, bool prepared = true)
     {
         lock (sync)
         {
             pending.Remove(job.Key);
+            if (!prepared) return;
             completed[job.Key] = DateTime.UtcNow;
             foreach (var key in completed.Where(pair => pair.Value < DateTime.UtcNow.AddMinutes(-30)).Select(pair => pair.Key).ToArray()) completed.Remove(key);
             while (completed.Count > capacity * 4) completed.Remove(completed.MinBy(pair => pair.Value).Key);
