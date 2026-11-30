@@ -18,7 +18,10 @@ export async function openArticleAudioStream(parts: string[], language: string, 
       || !Number.isFinite(status.duration) || status.duration < 0 || (status.complete && status.starts.length !== parts.length)) {
       throw new Error("The audio stream returned incomplete timing. Try again.");
     }
-    if (status.error) throw new RecordingUnavailableError(status.error, status.code);
+    if (status.error) {
+      candidate.status = status;
+      throw new RecordingUnavailableError(status.error, status.code);
+    }
     return status;
   };
   if (stream) {

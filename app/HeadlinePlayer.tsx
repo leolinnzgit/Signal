@@ -370,7 +370,8 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
         onArticleRead={(item) => { if (!readUrls.current.has(item.url)) { readUrls.current.add(item.url); onArticleRead(item); } }}
         onIndexChange={setIndex} onOpenArticle={onOpenArticle} onListenArticle={onListenArticle} onClose={onClose}
         renderBookmarkAction={renderBookmarkAction}
-        onUnavailable={speechSupported ? (resume) => {
+        onUnavailable={speechSupported ? (nextIndex, resume) => {
+          setIndex(nextIndex);
           setReadAloud(true);
           setSpeechError(false);
           setSpeechNeedsGesture(false);

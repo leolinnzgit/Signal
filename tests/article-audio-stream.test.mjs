@@ -76,7 +76,11 @@ test("streaming rejects foreign playback URLs and stops on server synthesis erro
   await assert.rejects(invalid.open(["Invalid"], "en", {}, new AbortController().signal, () => {}, invalid.fetch), /could not be opened/);
   const reports = [];
   const denied = harness((path) => path === "/api/auth/csrf" ? reply({ token: "csrf" }) : path === "/api/article-audio-stream"
-    ? reply({ url, statusUrl: `${url}/status` }) : reply({ starts: [], complete: false, duration: 0, code: "quota", error: "Azure request limit reached." }));
-  await denied.open(["Error"], "en", {}, new AbortController().signal, (status) => reports.push(status), denied.fetch);
-  await denied.tick(); assert.equal(reports.at(-1).code, "quota"); assert.match(reports.at(-1).error, /request limit/); assert.equal(denied.tasks.size, 0);
+    ? reply({ url, statusUrl: `${url}/status` }) : reply({ starts: [0, 6, 12], complete: false, duration: 0, code: "quota", error: "Azure request limit reached." }));
+  await denied.open(["First", "Second", "Third", "Fourth"], "en", {}, new AbortController().signal, (status) => reports.push(status), denied.fetch);
+  await denied.tick();
+  assert.deepEqual(reports.at(-1).starts, [0, 6, 12], "The terminal response keeps its latest headline timings");
+  assert.equal(reports.at(-1).code, "quota");
+  assert.match(reports.at(-1).error, /request limit/);
+  assert.equal(denied.tasks.size, 0);
 });

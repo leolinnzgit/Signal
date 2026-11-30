@@ -90,6 +90,12 @@ try {
         Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
         document.dispatchEvent(new Event("visibilitychange"));
       };
+      window.finishHeadlineSpeech = () => {
+        const utterance = window.activeHeadlineSpeech;
+        speaking = false;
+        utterance.dispatchEvent(new Event("end"));
+        utterance.onend?.();
+      };
       window.addEventListener("click", () => { window.inClick = true; }, true);
       window.addEventListener("click", () => { window.inClick = false; });
     });
@@ -199,6 +205,53 @@ try {
       await page.evaluate(() => { window.setPageHidden(false); });
       await dialog.getByRole("button", { name: "Resume headline playback" }).click();
       await page.waitForFunction(() => window.spokenHeadlines.length === 1);
+    }
+
+    const headlines = ["First bulletin", "Second bulletin", "Third bulletin", "Fourth bulletin", "Fifth bulletin"];
+    const briefing = headlines.map((title, index) => ({ ...story, title, url: `${story.url}/${index}`,
+      publishedAt: new Date(Date.now() - index * 60_000).toISOString() }));
+    await page.unroute("**/api/article-audio-stream");
+    await page.route(/\/api\/topic-refresh(?:\?.*)?$/, route => route.fulfill({ json: {
+      articles: briefing, topics: [], refreshedAt: new Date().toISOString(), historyTotal: briefing.length, bookmarkTotal: 0,
+    } }));
+    for (const failure of ["quota", "media"]) {
+      let quotaReached = false;
+      await page.route(`**${stream}/status`, route => route.fulfill({ json: {
+        starts: failure === "media" || quotaReached ? [0, 6, 12] : [0, 6], complete: false, duration: 0,
+        error: quotaReached ? "Azure Speech quota reached" : null, code: quotaReached ? "quota" : null,
+      } }));
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.locator(".floating-play-headlines").click();
+      await playing();
+      await dialog.getByRole("status").filter({ hasText: `${failure === "quota" ? 2 : 3} of 5 headlines generated` }).waitFor();
+      await audio.evaluate(element => {
+        // Streaming audio is not seekable until it buffers. Simulate the
+        // native playback clock reaching the third headline instead.
+        Object.defineProperty(element, "currentTime", { configurable: true, value: 12.5 });
+        element.dispatchEvent(new Event("timeupdate"));
+      });
+      if (failure === "quota") {
+        await dialog.getByRole("heading", { name: "Second bulletin", exact: true }).waitFor();
+        quotaReached = true;
+      } else {
+        await dialog.getByRole("heading", { name: "Third bulletin", exact: true }).waitFor();
+        await audio.evaluate(element => {
+          Object.defineProperty(element, "currentTime", { value: 0 });
+          element.dispatchEvent(new Event("error"));
+        });
+      }
+      await page.waitForFunction(() => window.spokenHeadlines.length === 1);
+      assert.equal(await page.evaluate(() => window.spokenHeadlines[0]), "Third bulletin.", `${failure} resumes at the interrupted story`);
+      await dialog.getByLabel("Seconds per title").selectOption("3");
+      await page.evaluate(() => window.finishHeadlineSpeech());
+      await page.waitForFunction(() => window.spokenHeadlines.length === 2);
+      await page.evaluate(() => window.finishHeadlineSpeech());
+      await page.waitForFunction(() => window.spokenHeadlines.length === 3);
+      await page.evaluate(() => window.finishHeadlineSpeech());
+      await dialog.getByRole("heading", { name: "All caught up." }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.spokenHeadlines.slice(0, 3)),
+        headlines.slice(2).map(title => `${title}.`), "Autoplay resumes at the interrupted story and continues to the end");
+      await page.unroute(`**${stream}/status`);
     }
     assert.deepEqual(errors, []);
     console.log(`PASS ${mobile ? "installed Android" : "desktop"}: floating Play and random Play autostart, pause persists, minimize/restore continues, playback recovers after backgrounding and interruptions`);

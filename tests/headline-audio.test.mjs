@@ -274,14 +274,34 @@ test("an exhausted briefing stream switches to browser speech with the current p
   for (const resume of [true, false]) {
     const requests = [];
     const player = await recordedPlayerHarness({ lifecycle: true, streaming: true,
-      onUnavailable: (shouldResume) => requests.push(shouldResume),
+      onUnavailable: (index, shouldResume) => requests.push([index, shouldResume]),
     });
+    player.report({ starts: [0, 6], complete: false });
+    player.element.currentTime = 12.5;
     if (!resume) player.controls.pause();
-    player.report({ starts: [0], complete: false, error: "Speech allowance reached", code: "quota" });
-    assert.deepEqual(requests, [resume]);
+    player.report({ starts: [0, 6, 12], complete: false, error: "Speech allowance reached", code: "quota" });
+    assert.deepEqual(requests, [[2, resume]], "Use the newest timing and preserve Play or Pause");
     assert.equal(player.element.paused, true);
     assert.equal(player.recordings, 0);
   }
+});
+
+test("a native media error hands off the current headline even if the playhead resets", async () => {
+  const requests = [];
+  const player = await recordedPlayerHarness({ lifecycle: true, streaming: true,
+    onUnavailable: (index, resume) => requests.push([index, resume]),
+  });
+  player.report({ starts: [0, 6, 12], complete: false });
+  player.element.currentTime = 12.5;
+  player.events.onTimeUpdate();
+  player.element.currentTime = 0;
+  player.events.onError();
+  const latePositions = [];
+  player.render({ onIndexChange: (index) => latePositions.push(index) });
+  player.events.onTimeUpdate();
+  assert.deepEqual(latePositions, [], "An outgoing audio event cannot overwrite the browser's resume position");
+  player.report({ starts: [0, 6, 12], complete: false, error: "Speech allowance reached", code: "quota" });
+  assert.deepEqual(requests, [[2, true]], "A subsequent stream error cannot trigger a second handoff");
 });
 
 test("a failed briefing stream keeps a complete recording fallback available", async () => {

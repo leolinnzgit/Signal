@@ -28,7 +28,7 @@ type Props = {
   renderBookmarkAction: (article: FollowedArticle) => ReactNode;
   onClose: () => void;
   onExit: () => void;
-  onUnavailable?: (resume: boolean) => void;
+  onUnavailable?: (index: number, resume: boolean) => void;
   onPausedChange?: (paused: boolean) => void;
 };
 
@@ -53,12 +53,24 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   const recordingKey = useRef("");
   const positionRestored = useRef(false);
   const actions = useRef<ScreenOffAudioControls | null>(null);
+  const switchedToBrowser = useRef(false);
   const completed = index >= articles.length;
   const article = articles[index];
   const readingVoices = useReadingVoices();
   const playbackRequested = useRef(true);
   // Bookmark updates change article metadata without changing the narration.
   const narrationKey = useMemo(() => JSON.stringify(articles.map((item) => item.title)), [articles]);
+
+  function switchToBrowser(timings = starts) {
+    if (!onUnavailable) return false;
+    if (switchedToBrowser.current) return true;
+    switchedToBrowser.current = true;
+    // Media errors can reset the native playhead. Keep the last displayed
+    // headline and use any newer bookmarks to locate the interrupted one.
+    const playheadIndex = audioHeadlineIndex(timings, audio.current?.currentTime ?? 0);
+    onUnavailable(Math.max(lastIndex.current, playheadIndex), playbackRequested.current);
+    return true;
+  }
 
   useEffect(() => {
     if (readingVoices.loading) return;
@@ -75,12 +87,12 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
     setStreamComplete(false);
     setPaused(true);
     positionRestored.current = false;
+    switchedToBrowser.current = false;
     setPreparedCount(0);
-    function handleFailure(reason: unknown, message: string) {
+    function handleFailure(reason: unknown, message: string, timings: number[] = []) {
       if (abort.signal.aborted) return;
-      if (reason instanceof RecordingUnavailableError && onUnavailable) {
-        onUnavailable(playbackRequested.current);
-      } else setError(reason instanceof Error ? reason.message : message);
+      if (reason instanceof RecordingUnavailableError && switchToBrowser(timings)) return;
+      setError(reason instanceof Error ? reason.message : message);
     }
     const useRecording = (prepared: PreparedHeadlineAudio) => {
         if (abort.signal.aborted) return;
@@ -103,7 +115,7 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
         setPreparedCount(Math.min(status.starts.length, headlineTitles.length));
         setStreamComplete(status.complete);
         if (status.error) {
-          handleFailure(new RecordingUnavailableError(status.error, status.code), status.error);
+          handleFailure(new RecordingUnavailableError(status.error, status.code), status.error, status.starts);
           audio.current?.pause();
           setPaused(true);
         }
@@ -188,6 +200,7 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   }, [streamComplete]);
 
   function finishBriefing() {
+    if (switchedToBrowser.current) return;
     syncPosition();
     setIndex(articles.length);
     onIndexChange(articles.length);
@@ -229,7 +242,8 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   useEffect(() => { actions.current = { pause, toggle, move }; });
 
   function syncPosition(seeking = false) {
-    if (!track || !audio.current) return;
+    // The outgoing element can still emit time updates while it is being paused.
+    if (switchedToBrowser.current || !track || !audio.current) return;
     if (!positionRestored.current || !starts.length) return;
     preparedAudioCache.savePosition(recordingKey.current, audio.current.ended ? 0 : audio.current.currentTime);
     const next = audioHeadlineIndex(starts, audio.current.currentTime);
@@ -338,12 +352,15 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
           onLoadedMetadata={updateBuffer} onCanPlay={updateBuffer} onProgress={updateBuffer}
           onPlay={() => { playbackRequested.current = true; setPaused(false); setError(""); syncPosition(); }}
           onPause={event => {
-            if (!event.currentTarget.error && !event.currentTarget.ended) playbackRequested.current = false;
+            if (!suspended && !event.currentTarget.error && !event.currentTarget.ended) playbackRequested.current = false;
             setPaused(true);
           }}
           onTimeUpdate={() => syncPosition()} onSeeking={() => syncPosition(true)}
           onEnded={() => { if (!track.streaming || streamComplete) finishBriefing(); }}
-          onError={() => { setError("The audio could not be played. Try again or prepare a recording instead."); setPaused(true); }} />
+          onError={() => {
+            if (!switchToBrowser()) setError("The audio could not be played. Try again or prepare a recording instead.");
+            setPaused(true);
+          }} />
         {track.streaming && !streamComplete && !error && <p role="status">Streaming audio · {preparedCount} of {articles.length} headlines generated. Skip controls become available as audio arrives.</p>}
         {error && <><p role="alert">{error}</p><button type="button" onClick={retry}>Try again</button></>}
         <label>Speaking speed <select value={rate} onChange={(event) => onRateChange(Number(event.target.value))}>{Array.from(new Set([0.8, 0.95, 1, 1.1, 1.2, rate])).sort().map((value) => <option key={value} value={value}>{value}×</option>)}</select></label>
