@@ -1,7 +1,8 @@
 param(
     [string]$Endpoint = "https://api.cognitive.microsofttranslator.com/",
     [string]$Region = "",
-    [string]$SitePath = "C:\sites\SignalHost"
+    [string]$SitePath = "C:\sites\SignalHost",
+    [switch]$FreeTier
 )
 
 $ErrorActionPreference = "Stop"
@@ -37,7 +38,9 @@ try {
     $configuration = if (Test-Path -LiteralPath $configPath -PathType Leaf) {
         Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
     } else { [pscustomobject]@{} }
-    $configuration | Add-Member -NotePropertyName AzureTranslator -NotePropertyValue ([pscustomobject]@{ Endpoint = $Endpoint; Key = $translatorKey; Region = $Region }) -Force
+    $configuration | Add-Member -NotePropertyName AzureTranslator -NotePropertyValue (
+        [pscustomobject]@{ Endpoint = $Endpoint; Key = $translatorKey; Region = $Region; FreeTier = [bool]$FreeTier }
+    ) -Force
     $temporaryPath = "$configPath.tmp"
     [IO.File]::WriteAllText($temporaryPath, ($configuration | ConvertTo-Json -Depth 30) + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath $temporaryPath -Destination $configPath -Force

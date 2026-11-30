@@ -135,8 +135,20 @@ internal sealed class PaidApiBudgetHandler(PaidApiBudget budget, PaidApi api, Pa
         // MarketDataService uses the same client for its unkeyed Yahoo fallback.
         if (api == PaidApi.MarketData && request.RequestUri?.Host == "query1.finance.yahoo.com")
             return await base.SendAsync(request, token);
-        if (access is not null && !await access.CanUseAsync(token))
-            return Rejected(HttpStatusCode.Forbidden, PaidApiAccess.DeniedMessage);
+        if (access is not null)
+        {
+            PaidApiFeature feature;
+            if (api == PaidApi.Foundry)
+            {
+                if (!request.Options.TryGetValue(PaidApiAccess.FoundryFeatureKey, out feature)
+                    || !PaidApiAccess.IsFoundryFeature(feature))
+                    return Rejected(HttpStatusCode.Forbidden, PaidApiAccess.DeniedMessage);
+            }
+            else feature = PaidApiAccess.FeatureFor(api);
+
+            if (!await access.CanUseAsync(feature, token))
+                return Rejected(HttpStatusCode.Forbidden, PaidApiAccess.DeniedMessage);
+        }
 
         var limits = budget.Limits(api);
         var units = 0;

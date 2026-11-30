@@ -1,17 +1,40 @@
 using System.Security.Claims;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Signal.Server.Data;
 
 namespace Signal.Server.Services;
 
+public enum PaidApiFeature
+{
+    RecordedAudio,
+    VoiceTranscription,
+    Translation,
+    ArticleAnalysis,
+    MapWeather,
+    InteractiveMaps,
+    SignalBot,
+    ProductWatch,
+    AiTextLookup,
+    AiArticleLocations,
+    MarketQuotes,
+    ImageAnalysis,
+    ContentSafety,
+    PdfReading,
+    SemanticSearch
+}
+
 public sealed class PaidApiAccess(
     IHttpContextAccessor http,
     IServiceScopeFactory scopes,
-    IConfiguration configuration)
+    IConfiguration configuration,
+    IOptions<AzureTranslatorOptions> translator)
 {
-    internal const string GrantRole = "SignalPaidApiAccess";
-    internal const string GrantRoleKey = "SIGNALPAIDAPIACCESS";
-    internal const string DeniedMessage = "An administrator must grant your account access to paid APIs.";
+    internal const string LegacyGrantRoleKey = "SIGNALPAIDAPIACCESS";
+    internal const string GrantRolePrefix = "SIGNALPAIDFEATURE-";
+    internal const string DeniedMessage = "An administrator must grant your account access to this feature.";
+    internal static readonly HttpRequestOptionsKey<PaidApiFeature> FoundryFeatureKey = new("Signal.FoundryFeature");
+    internal static readonly PaidApiFeature[] Features = Enum.GetValues<PaidApiFeature>();
 
     private readonly AsyncLocal<string?> backgroundUser = new();
 
@@ -31,22 +54,56 @@ public sealed class PaidApiAccess(
         }
     }
 
-    internal Task<bool> CanUseAsync(CancellationToken token) => CanUseAsync(CurrentUserId, token);
+    internal bool IsFree(PaidApiFeature feature) =>
+        feature == PaidApiFeature.Translation && translator.Value is { Enabled: true, FreeTier: true };
 
-    internal async Task<bool> CanUseAsync(string? userId, CancellationToken token)
+    internal Task<bool> CanUseAsync(PaidApiFeature feature, CancellationToken token) => CanUseAsync(CurrentUserId, feature, token);
+
+    internal async Task<bool> CanUseAsync(string? userId, PaidApiFeature feature, CancellationToken token)
     {
         if (string.IsNullOrEmpty(userId)) return false;
-        if (IsAdministrator(userId)) return true;
+        if (IsAdministrator(userId) || IsFree(feature)) return true;
         await using var scope = scopes.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
-        return await GrantedUserIds(database).AnyAsync(id => id == userId, token);
+        return await GrantedUserIds(database, feature).AnyAsync(id => id == userId, token);
     }
 
-    internal static IQueryable<string> GrantedUserIds(SignalDbContext database) =>
-        from membership in database.UserRoles
-        join role in database.Roles on membership.RoleId equals role.Id
-        where role.NormalizedName == GrantRoleKey
-        select membership.UserId;
+    internal static string GrantRoleKey(PaidApiFeature feature) => GrantRolePrefix + feature.ToString().ToUpperInvariant();
+
+    internal static IQueryable<string> GrantedUserIds(SignalDbContext database, PaidApiFeature feature)
+    {
+        var key = GrantRoleKey(feature);
+        return from membership in database.UserRoles
+            join role in database.Roles on membership.RoleId equals role.Id
+            where role.NormalizedName == key || role.NormalizedName == LegacyGrantRoleKey
+            select membership.UserId;
+    }
+
+    internal static PaidApiFeature[] GrantedFeatures(IEnumerable<string> roles)
+    {
+        var keys = roles.ToHashSet(StringComparer.Ordinal);
+        return keys.Contains(LegacyGrantRoleKey) ? Features : Features.Where(feature => keys.Contains(GrantRoleKey(feature))).ToArray();
+    }
+
+    internal static bool IsFoundryFeature(PaidApiFeature feature) =>
+        feature is PaidApiFeature.SignalBot or PaidApiFeature.ProductWatch
+            or PaidApiFeature.AiTextLookup or PaidApiFeature.AiArticleLocations;
+
+    internal static PaidApiFeature FeatureFor(PaidApi api) => api switch
+    {
+        PaidApi.SpeechSynthesis => PaidApiFeature.RecordedAudio,
+        PaidApi.SpeechTranscription => PaidApiFeature.VoiceTranscription,
+        PaidApi.Translator => PaidApiFeature.Translation,
+        PaidApi.Language => PaidApiFeature.ArticleAnalysis,
+        PaidApi.Maps => PaidApiFeature.MapWeather,
+        PaidApi.MapRendering => PaidApiFeature.InteractiveMaps,
+        PaidApi.MarketData => PaidApiFeature.MarketQuotes,
+        PaidApi.Vision => PaidApiFeature.ImageAnalysis,
+        PaidApi.ContentSafety => PaidApiFeature.ContentSafety,
+        PaidApi.DocumentIntelligence => PaidApiFeature.PdfReading,
+        PaidApi.Search => PaidApiFeature.SemanticSearch,
+        _ => throw new ArgumentOutOfRangeException(nameof(api))
+    };
 
     // Only server code that already knows the authenticated or persisted owner
     // may pass an ID here. A signed-in request always uses its own principal.

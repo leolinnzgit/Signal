@@ -404,11 +404,17 @@ See [device weather location](docs/weather-location.md) for the settings.
 ### Paid API access
 
 Set `PaidApiAccess:AdministratorUserId` in the IIS production configuration to
-the existing, verified administrator account's Signal user ID. The administrator
-can grant or revoke access for verified accounts by email in **Account Settings
-→ Paid API access**. New accounts start with free APIs. Access is checked on
-outbound paid calls, including calls made for an account by background jobs.
-Provider usage limits apply to every authorized account.
+the existing, verified administrator account's Signal user ID. In **Account
+Settings → Paid API access**, enter a verified account's email, choose its paid
+features and save. Editing an account replaces its selected features. Any
+existing all-feature grant continues to work until edited or revoked.
+
+Set `AzureTranslator:FreeTier` to `true` only for a verified Azure Translator
+F0 resource. Signed-in accounts can then use it without a grant. The AI lookup
+and translation fallback has a separate grant from Signal Bot and Product Watch
+AI. When F0 is exhausted, accounts without fallback permission see a quota
+message. Signal checks access on outbound calls, including background jobs, and
+applies the same provider usage limits to every account.
 
 ### Google account sign-in
 

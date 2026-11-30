@@ -172,7 +172,8 @@ public sealed record FoundryChatOptions(
     double Temperature = 0.25,
     int MaxTokens = 1200,
     bool JsonObjectResponse = true,
-    string? Deployment = null);
+    string? Deployment = null,
+    PaidApiFeature Feature = PaidApiFeature.SignalBot);
 
 public sealed record FoundryChatUsage(int PromptTokens, int CompletionTokens, int TotalTokens);
 
@@ -188,6 +189,8 @@ public sealed class MicrosoftFoundryService(
     private const int MaxResponseBytes = 1_048_576;
 
     public bool Enabled => options.Value.Enabled;
+    internal Task<bool> CanUseFeatureAsync(PaidApiFeature feature, CancellationToken token) =>
+        access?.CanUseAsync(feature, token) ?? Task.FromResult(true);
     public string DeploymentName => (options.Value.Deployment ?? "").Trim();
     public string[] AvailableDeployments => options.Value.GetSelectableDeployments();
 
@@ -209,7 +212,9 @@ public sealed class MicrosoftFoundryService(
         FoundryChatOptions? chatOptions = null,
         CancellationToken token = default)
     {
-        if (access is not null && !await access.CanUseAsync(token))
+        var effectiveOptions = chatOptions ?? new FoundryChatOptions();
+        if (!PaidApiAccess.IsFoundryFeature(effectiveOptions.Feature)
+            || !await CanUseFeatureAsync(effectiveOptions.Feature, token))
             throw new FoundryServiceException(PaidApiAccess.DeniedMessage, StatusCodes.Status403Forbidden);
 
         if (!Enabled)
@@ -224,7 +229,6 @@ public sealed class MicrosoftFoundryService(
             throw new ArgumentException("At least one chat message is required.", nameof(messages));
         }
 
-        var effectiveOptions = chatOptions ?? new FoundryChatOptions();
         var (baseUri, apiKey, deployment, apiVersion) = options.Value.Validate(effectiveOptions.Deployment);
         var isReasoningModel = IsReasoningDeployment(deployment);
         var requestUri = new Uri(
@@ -238,6 +242,7 @@ public sealed class MicrosoftFoundryService(
         {
             var client = clients.CreateClient(HttpClientName);
             using var request = new HttpRequestMessage(HttpMethod.Post, requestUri);
+            request.Options.Set(PaidApiAccess.FoundryFeatureKey, effectiveOptions.Feature);
             request.Headers.Add("api-key", apiKey);
 
             var payload = new Dictionary<string, object?>

@@ -870,6 +870,19 @@ main {
   background: var(--page-background);
 }
 .api-key-meta { display: grid; gap: 0.2rem; min-width: 0; }
+.paid-access-form { display: grid; gap: 0.75rem; }
+.api-key-create-form.paid-access-email { grid-template-columns: minmax(0, 1fr) auto; }
+.paid-access-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.45rem 0.85rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0.65rem;
+}
+.paid-access-features label { display: flex; align-items: center; gap: 0.4rem; }
+.paid-access-features input { margin: 0; }
+.paid-access-actions { display: flex; flex-wrap: wrap; gap: 0.35rem; }
 .api-key-title-row {
   display: flex;
   flex-wrap: wrap;

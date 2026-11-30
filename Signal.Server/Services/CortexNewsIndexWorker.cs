@@ -59,7 +59,7 @@ internal sealed class CortexNewsIndexWorker(
     private async Task RefreshAsync(CortexNewsOptions settings, CancellationToken token)
     {
         using var owner = access.ForBackgroundUser(access.AdministratorId);
-        if (!await access.CanUseAsync(token)) return;
+        if (!await access.CanUseAsync(PaidApiFeature.SemanticSearch, token)) return;
         using var scope = services.CreateScope();
         var news = scope.ServiceProvider.GetRequiredService<NewsService>();
         var now = DateTimeOffset.UtcNow;

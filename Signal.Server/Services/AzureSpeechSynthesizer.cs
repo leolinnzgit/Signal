@@ -28,7 +28,7 @@ internal sealed class AzureSpeechSynthesizer(
     private async Task CheckQuotaAsync(string ssml, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if (access is not null && !await access.CanUseAsync(token))
+        if (access is not null && !await access.CanUseAsync(PaidApiFeature.RecordedAudio, token))
             throw new HeadlineAudioUnavailableException("access", PaidApiAccess.DeniedMessage);
         if (Environment.TickCount64 < Interlocked.Read(ref quotaRetryAt)) throw QuotaFailure();
         if (budget is null) return;

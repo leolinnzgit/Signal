@@ -17,7 +17,7 @@ public sealed class WeatherLocationService(
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             throw new ArgumentException("Choose valid latitude and longitude coordinates.");
         if (!maps.Value.WeatherTownLookupEnabled || !maps.Value.Enabled) return null;
-        if (access is not null && !await access.CanUseAsync(ct)) return null;
+        if (access is not null && !await access.CanUseAsync(PaidApiFeature.MapWeather, ct)) return null;
 
         // Town lookup needs about 100 m precision, not the device's exact position.
         var point = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(longitude, 3):F3},{Math.Round(latitude, 3):F3}");

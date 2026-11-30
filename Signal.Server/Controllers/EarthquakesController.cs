@@ -27,7 +27,7 @@ public sealed class EarthquakesController(
     {
         return Ok(new
         {
-            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(token))
+            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(PaidApiFeature.InteractiveMaps, token))
         });
     }
 
@@ -177,7 +177,7 @@ public sealed class EarthquakesController(
 
         return Ok(new
         {
-            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(ct)),
+            azureMapsConfigured = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(PaidApiFeature.InteractiveMaps, ct)),
             source = geoNet ? "GeoNet" : "USGS",
             events,
             disasters = disasterEvents,

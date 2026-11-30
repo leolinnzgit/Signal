@@ -1762,19 +1762,30 @@ function ArticleComments({ article, onOpenCommunity, composerLast = false, onTot
   );
 }
 
+type PaidFeatureChoice = { id: string; label: string };
+type PaidAccessStatus = {
+  isAdmin: boolean;
+  hasPaidAccess: boolean;
+  freeTranslation: boolean;
+  enabledFeatures: PaidFeatureChoice[];
+  grantableFeatures: PaidFeatureChoice[];
+};
+type PaidAccessGrant = { id: string; email: string; features: string[] };
+
 function PaidApiAccessPanel() {
-  const [status, setStatus] = useState<{ isAdmin: boolean; hasPaidAccess: boolean }>();
-  const [grants, setGrants] = useState<{ id: string; email: string }[]>([]);
+  const [status, setStatus] = useState<PaidAccessStatus>();
+  const [grants, setGrants] = useState<PaidAccessGrant[]>([]);
   const [email, setEmail] = useState("");
+  const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ message: string; error: boolean }>();
 
   useEffect(() => {
     let active = true;
-    getJson<{ isAdmin: boolean; hasPaidAccess: boolean }>("/api/paid-api-access").then(async access => {
+    getJson<PaidAccessStatus>("/api/paid-api-access").then(async access => {
       if (!active) return;
       if (access.isAdmin) {
-        const users = await getJson<{ id: string; email: string }[]>("/api/paid-api-access/grants");
+        const users = await getJson<PaidAccessGrant[]>("/api/paid-api-access/grants");
         if (active) setGrants(users);
       }
       if (active) setStatus(access);
@@ -1784,26 +1795,40 @@ function PaidApiAccessPanel() {
     return () => { active = false; };
   }, []);
 
+  function selectAccount(value: string) {
+    setEmail(value);
+    const account = grants.find(item => item.email.toLowerCase() === value.trim().toLowerCase());
+    setSelected(account?.features ?? []);
+  }
+
   async function grant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     setFeedback(undefined);
     try {
-      const account = await postJson<{ id: string; email: string }>("/api/paid-api-access/grants", { email: email.trim() });
-      setGrants(items => [...items.filter(item => item.id !== account.id), account].sort((a, b) => a.email.localeCompare(b.email)));
+      const account = await putJson<PaidAccessGrant>("/api/paid-api-access/grants", { email: email.trim(), features: selected });
+      setGrants(items => [
+        ...items.filter(item => item.id !== account.id),
+        ...(account.features.length ? [account] : []),
+      ].sort((a, b) => a.email.localeCompare(b.email)));
       setEmail("");
-      setFeedback({ message: `Paid API access granted to ${account.email}.`, error: false });
+      setSelected([]);
+      setFeedback({ message: `Feature access saved for ${account.email}.`, error: false });
     } catch (error) {
       setFeedback({ message: error instanceof Error ? error.message : "Could not grant paid API access.", error: true });
     } finally { setBusy(false); }
   }
 
-  async function revoke(account: { id: string; email: string }) {
+  async function revoke(account: PaidAccessGrant) {
     setBusy(true);
     setFeedback(undefined);
     try {
       await deleteJson<void>(`/api/paid-api-access/grants/${encodeURIComponent(account.id)}`);
       setGrants(items => items.filter(item => item.id !== account.id));
+      if (email.trim().toLowerCase() === account.email.toLowerCase()) {
+        setEmail("");
+        setSelected([]);
+      }
       setFeedback({ message: `Paid API access revoked for ${account.email}.`, error: false });
     } catch (error) {
       setFeedback({ message: error instanceof Error ? error.message : "Could not revoke paid API access.", error: true });
@@ -1814,20 +1839,43 @@ function PaidApiAccessPanel() {
     <section className="api-keys-settings" aria-labelledby="paid-api-access-title">
       <div className="api-keys-header">
         <h3 id="paid-api-access-title">Paid API access</h3>
-        {status && <p>{status.isAdmin ? "Administrator · Paid APIs enabled" : status.hasPaidAccess ? "Paid APIs enabled" : "Free APIs only"}</p>}
+        {status && <p>{status.isAdmin ? "Administrator · All features" :
+          status.hasPaidAccess ? status.enabledFeatures.map(feature => feature.label).join(", ") : "Free APIs only"}</p>}
+        {status?.freeTranslation && <p>Azure Translator F0 is available to all signed-in accounts.</p>}
       </div>
       {status?.isAdmin && <>
-        <form className="api-key-create-form" onSubmit={grant}>
-          <input type="email" aria-label="Signal account email" placeholder="Signal account email" value={email}
-            onChange={event => setEmail(event.target.value)} maxLength={254} required disabled={busy} />
-          <button type="submit" disabled={busy || !email.trim()}>Grant access</button>
+        <form className="paid-access-form" onSubmit={grant}>
+          <div className="api-key-create-form paid-access-email">
+            <input type="email" aria-label="Signal account email" placeholder="Signal account email" value={email}
+              onChange={event => selectAccount(event.target.value)} maxLength={254} required disabled={busy} />
+            <button type="submit" disabled={busy || !email.trim()}>Save access</button>
+          </div>
+          <fieldset className="paid-access-features" disabled={busy}>
+            <legend>Paid features</legend>
+            {status.grantableFeatures.map(feature => (
+              <label key={feature.id}>
+                <input type="checkbox" checked={selected.includes(feature.id)} onChange={event => {
+                  const enabled = event.target.checked;
+                  setSelected(items => enabled ? [...items, feature.id] : items.filter(item => item !== feature.id));
+                }} />
+                {feature.label}
+              </label>
+            ))}
+          </fieldset>
         </form>
         {grants.length === 0 ? <p className="api-keys-empty">No other accounts have paid access.</p> :
           <ul className="api-key-list">
             {grants.map(account => <li key={account.id}>
-              <div className="api-key-meta">{account.email}</div>
-              <button type="button" className="api-key-revoke" disabled={busy}
-                aria-label={`Revoke paid API access for ${account.email}`} onClick={() => void revoke(account)}>Revoke</button>
+              <div className="api-key-meta"><strong>{account.email}</strong>
+                <span className="api-key-dates">{status.grantableFeatures
+                  .filter(feature => account.features.includes(feature.id)).map(feature => feature.label).join(", ")}</span>
+              </div>
+              <div className="paid-access-actions">
+                <button type="button" className="api-key-revoke" disabled={busy}
+                  aria-label={`Edit paid API access for ${account.email}`} onClick={() => selectAccount(account.email)}>Edit</button>
+                <button type="button" className="api-key-revoke" disabled={busy}
+                  aria-label={`Revoke paid API access for ${account.email}`} onClick={() => void revoke(account)}>Revoke all</button>
+              </div>
             </li>)}
           </ul>}
       </>}

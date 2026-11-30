@@ -199,7 +199,7 @@ public sealed class WordLookupService(
             }
         }
 
-        if (foundry.Enabled)
+        if (foundry.Enabled && await foundry.CanUseFeatureAsync(PaidApiFeature.AiTextLookup, token))
         {
             var aiResult = await TryLookupEnglishWithFoundryAsync(word, context, token);
             if (aiResult is not null)
@@ -248,11 +248,14 @@ public sealed class WordLookupService(
             return cachedTr with { Word = text, Mode = mode };
         }
 
+        string? limitMessage = null;
         var isChineseTarget = targetLanguage is "zh-Hans" or "zh-Hant";
         if (translator.Enabled)
         {
             var includeDict = isChineseTarget && IsSingleAsciiWord(text);
-            var translated = await translator.TranslateSelectionAsync(text, targetLanguage, includeDict, token);
+            AzureTextTranslation? translated = null;
+            try { translated = await translator.TranslateSelectionAsync(text, targetLanguage, includeDict, token); }
+            catch (TranslationLimitException error) { limitMessage = error.Message; }
             if (translated is not null && !string.IsNullOrWhiteSpace(translated.Text))
             {
                 var senses = translated.Senses
@@ -286,7 +289,7 @@ public sealed class WordLookupService(
             }
         }
 
-        if (foundry.Enabled)
+        if (foundry.Enabled && await foundry.CanUseFeatureAsync(PaidApiFeature.AiTextLookup, token))
         {
             var aiResult = await TryTranslateWithFoundryAsync(text, mode, targetLanguage, context, token);
             if (aiResult is not null)
@@ -298,7 +301,7 @@ public sealed class WordLookupService(
         var missingMessage = isChineseTarget && mode == "chinese"
             ? "Chinese translation requires Azure Translator or Microsoft Foundry to be configured."
             : "Translation requires Azure Translator or Microsoft Foundry to be configured.";
-        return UnavailableResult(text, mode, missingMessage);
+        return UnavailableResult(text, mode, limitMessage ?? missingMessage);
     }
 
     private async Task<WordLookupResult?> TryLookupFreeDictionaryAsync(string word, CancellationToken token)
@@ -519,7 +522,7 @@ public sealed class WordLookupService(
                     Temperature: 0.1,
                     MaxTokens: 360,
                     JsonObjectResponse: true,
-                    Deployment: SelectFastDeployment()),
+                    Deployment: SelectFastDeployment(), Feature: PaidApiFeature.AiTextLookup),
                 token);
 
             var parsed = ParseFoundryEnglishResponse(word, chat.Content);
@@ -666,7 +669,7 @@ public sealed class WordLookupService(
                         Temperature: 0.1,
                         MaxTokens: maxTokens,
                         JsonObjectResponse: true,
-                        Deployment: SelectFastDeployment()),
+                        Deployment: SelectFastDeployment(), Feature: PaidApiFeature.AiTextLookup),
                     token);
 
                 var parsed = ParseFoundryChineseResponse(text, chat.Content);
@@ -713,7 +716,7 @@ public sealed class WordLookupService(
                     Temperature: 0.1,
                     MaxTokens: maxTokens,
                     JsonObjectResponse: true,
-                    Deployment: SelectFastDeployment()),
+                    Deployment: SelectFastDeployment(), Feature: PaidApiFeature.AiTextLookup),
                 token);
 
             var parsed = ParseFoundryGenericTranslationResponse(text, mode, targetLanguage, chat.Content);

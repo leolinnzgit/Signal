@@ -47,7 +47,7 @@ internal sealed class BookmarkIndexWorker(
         using var owner = access.ForBackgroundUser(administratorId);
         await using var scope = services.CreateAsyncScope();
         var database = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
-        var grantedIds = PaidApiAccess.GrantedUserIds(database);
+        var grantedIds = PaidApiAccess.GrantedUserIds(database, PaidApiFeature.SemanticSearch);
 
         var bookmarkedRows = await database.StoredNewsArticles
             .AsNoTracking()

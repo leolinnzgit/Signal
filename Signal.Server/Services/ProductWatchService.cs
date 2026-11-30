@@ -254,6 +254,8 @@ public sealed class ProductWatchService(
             throw new ArgumentException("Enter a product model or SKU (at least 2 characters).");
         }
 
+        if (!await foundry.CanUseFeatureAsync(PaidApiFeature.ProductWatch, cancellationToken))
+            throw new FoundryServiceException(PaidApiAccess.DeniedMessage, StatusCodes.Status403Forbidden);
         if (!foundry.Enabled)
         {
             throw new FoundryServiceException(
@@ -284,7 +286,7 @@ public sealed class ProductWatchService(
                 Temperature: 0.2,
                 MaxTokens: 1600,
                 JsonObjectResponse: true,
-                Deployment: DefaultModel),
+                Deployment: DefaultModel, Feature: PaidApiFeature.ProductWatch),
             cancellationToken);
 
         return ParsePriceCheckResponse(
@@ -581,6 +583,8 @@ public sealed class ProductWatchService(
         string question,
         CancellationToken cancellationToken)
     {
+        if (!await foundry.CanUseFeatureAsync(PaidApiFeature.ProductWatch, cancellationToken))
+            throw new FoundryServiceException(PaidApiAccess.DeniedMessage, StatusCodes.Status403Forbidden);
         if (!foundry.Enabled)
         {
             throw new FoundryServiceException(
@@ -661,7 +665,7 @@ public sealed class ProductWatchService(
                 Temperature: 0.25,
                 MaxTokens: 1200,
                 JsonObjectResponse: true,
-                Deployment: DefaultModel),
+                Deployment: DefaultModel, Feature: PaidApiFeature.ProductWatch),
             cancellationToken);
 
         var cleaned = StripJsonFence(chatResult.Content);
@@ -726,7 +730,7 @@ public sealed class ProductWatchService(
         if (access is not null)
         {
             var adminId = access.AdministratorId;
-            var grants = PaidApiAccess.GrantedUserIds(database);
+            var grants = PaidApiAccess.GrantedUserIds(database, PaidApiFeature.ProductWatch);
             eligible = eligible.Where(item => item.UserId == adminId || grants.Contains(item.UserId));
         }
         var dueItems = await eligible

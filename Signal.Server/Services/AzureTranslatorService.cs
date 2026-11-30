@@ -16,6 +16,7 @@ public sealed class AzureTranslatorOptions
     public string Endpoint { get; set; } = "https://api.cognitive.microsofttranslator.com/";
     public string Key { get; set; } = "";
     public string Region { get; set; } = "";
+    public bool FreeTier { get; set; }
     public bool Enabled => !string.IsNullOrWhiteSpace(Key);
 
     internal Uri Validate()
@@ -34,6 +35,7 @@ public sealed class AzureTranslatorOptions
 }
 
 public sealed class ArticleTranslationException(string message) : Exception(message);
+internal sealed class TranslationLimitException(string message) : Exception(message);
 public sealed record ArticleTranslationResult(bool Available, string Reason, string Title, string[] Paragraphs, string Language);
 public sealed record AzureWordChineseSense(string PartOfSpeech, string Translation, string[] BackTranslations);
 public sealed record AzureWordChineseTranslation(string Simplified, string Traditional, AzureWordChineseSense[] Senses);
@@ -121,12 +123,12 @@ public sealed class AzureTranslatorService(
             if (!string.IsNullOrEmpty(options.Value.Region)) request.Headers.Add("Ocp-Apim-Subscription-Region", options.Value.Region);
             request.Content = JsonContent.Create(texts.Select(text => new { text }).ToArray());
             using var response = await clients.CreateClient(HttpClientName).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
-            if (!response.IsSuccessStatusCode) throw new ArticleTranslationException(response.StatusCode switch
+            if (!response.IsSuccessStatusCode) throw new ArticleTranslationException(await ReadLimitMessageAsync(response, deadline.Token) ?? (response.StatusCode switch
             {
                 HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "Azure Translator could not authorize this request. Check the key, region and subscription quota.",
                 HttpStatusCode.TooManyRequests => "Azure's translation request limit was reached. Please try again later.",
                 _ => "Azure translation is temporarily unavailable. Please try again.",
-            });
+            }));
             await response.Content.LoadIntoBufferAsync(1_000_000, deadline.Token);
             using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync(deadline.Token));
             if (body.RootElement.ValueKind != JsonValueKind.Array || body.RootElement.GetArrayLength() != texts.Length)
@@ -259,7 +261,11 @@ public sealed class AzureTranslatorService(
 
             using var translateResponse = await client.SendAsync(translateRequest, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
             if (!translateResponse.IsSuccessStatusCode)
+            {
+                if (await ReadLimitMessageAsync(translateResponse, deadline.Token) is { } reason)
+                    throw new TranslationLimitException(reason);
                 return null;
+            }
 
             await translateResponse.Content.LoadIntoBufferAsync(512_000, deadline.Token);
             using var translateDoc = JsonDocument.Parse(await translateResponse.Content.ReadAsStringAsync(deadline.Token));
@@ -321,6 +327,7 @@ public sealed class AzureTranslatorService(
             cache.Set(cacheKey, result, TimeSpan.FromHours(24));
             return result;
         }
+        catch (TranslationLimitException) { throw; }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
             throw;
@@ -333,6 +340,26 @@ public sealed class AzureTranslatorService(
         {
             if (acquired) gate.Release();
         }
+    }
+
+    private static async Task<string?> ReadLimitMessageAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            return "The translation request limit was reached. Please try again later.";
+        if (response.StatusCode != HttpStatusCode.Forbidden) return null;
+
+        try
+        {
+            await response.Content.LoadIntoBufferAsync(16_384, token);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(token));
+            if (json.RootElement.ValueKind == JsonValueKind.Object
+                && json.RootElement.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
+                && error.TryGetProperty("code", out var code) && code.ValueKind == JsonValueKind.Number
+                && code.TryGetInt32(out var value) && value == 403001)
+                return "Azure Translator's monthly free allowance has been used.";
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException) { }
+        return null;
     }
 
     public async Task<AzureWordChineseTranslation?> TranslateWordToChineseAsync(

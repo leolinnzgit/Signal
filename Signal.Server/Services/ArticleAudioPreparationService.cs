@@ -52,7 +52,7 @@ public sealed class ArticleAudioPreparationService(
                 try
                 {
                     using var owner = access?.ForBackgroundUser(job.OwnerId);
-                    if (access is not null && !await access.CanUseAsync(stoppingToken))
+                    if (access is not null && !await access.CanUseAsync(PaidApiFeature.RecordedAudio, stoppingToken))
                     {
                         queue.Complete(job, prepared: false);
                         continue;
@@ -106,7 +106,7 @@ public sealed class ArticleAudioPreparationService(
         var database = scope.ServiceProvider.GetRequiredService<SignalDbContext>();
         var cutoff = DateTime.UtcNow.AddDays(-1);
         var administratorId = access?.AdministratorId;
-        var grantedIds = PaidApiAccess.GrantedUserIds(database);
+        var grantedIds = PaidApiAccess.GrantedUserIds(database, PaidApiFeature.RecordedAudio);
         var articles = database.StoredNewsArticles.AsNoTracking().Where(article => article.LastSeenAtUtc >= cutoff);
         if (access is not null)
             articles = articles.Where(article => article.UserId == administratorId || grantedIds.Contains(article.UserId));

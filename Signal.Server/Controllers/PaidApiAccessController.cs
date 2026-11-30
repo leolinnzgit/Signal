@@ -25,7 +25,21 @@ public sealed class PaidApiAccessController(
     public async Task<IActionResult> Status(CancellationToken token)
     {
         var userId = users.GetUserId(User);
-        return Ok(new { isAdmin = access.IsAdministrator(userId), hasPaidAccess = await access.CanUseAsync(userId, token) });
+        var isAdmin = access.IsAdministrator(userId);
+        var available = isAdmin ? PaidApiAccess.Features : PaidApiAccess.GrantedFeatures(await (
+            from membership in database.UserRoles
+            join role in database.Roles on membership.RoleId equals role.Id
+            where membership.UserId == userId && role.NormalizedName != null
+            select role.NormalizedName).ToArrayAsync(token));
+        var paid = available.Where(feature => !access.IsFree(feature)).ToArray();
+        return Ok(new
+        {
+            isAdmin,
+            hasPaidAccess = paid.Length > 0,
+            freeTranslation = access.IsFree(PaidApiFeature.Translation),
+            enabledFeatures = paid.Select(Describe),
+            grantableFeatures = isAdmin ? PaidApiAccess.Features.Where(feature => !access.IsFree(feature)).Select(Describe) : []
+        });
     }
 
     [HttpGet("grants")]
@@ -33,17 +47,26 @@ public sealed class PaidApiAccessController(
     {
         if (!access.IsAdministrator(users.GetUserId(User))) return Forbid();
         var administratorId = access.AdministratorId;
-        var grantedIds = PaidApiAccess.GrantedUserIds(database);
-        var grants = await database.Users.AsNoTracking()
-            .Where(user => user.Id != administratorId && grantedIds.Contains(user.Id))
-            .OrderBy(user => user.Email)
-            .Select(user => new { user.Id, user.Email })
-            .ToArrayAsync(token);
-        return Ok(grants);
+        var rows = await (
+            from membership in database.UserRoles
+            join role in database.Roles on membership.RoleId equals role.Id
+            join user in database.Users on membership.UserId equals user.Id
+            where user.Id != administratorId && role.NormalizedName != null
+                && (role.NormalizedName == PaidApiAccess.LegacyGrantRoleKey || role.NormalizedName.StartsWith(PaidApiAccess.GrantRolePrefix))
+            orderby user.Email
+            select new { user.Id, user.Email, Key = role.NormalizedName }).ToArrayAsync(token);
+        return Ok(rows.GroupBy(row => new { row.Id, row.Email }).Select(group => new
+        {
+            group.Key.Id,
+            group.Key.Email,
+            features = PaidApiAccess.GrantedFeatures(group.Select(row => row.Key))
+                .Where(feature => !access.IsFree(feature)).Select(feature => feature.ToString()).ToArray()
+        }).Where(grant => grant.features.Length > 0));
     }
 
-    [HttpPost("grants")]
-    public async Task<IActionResult> Grant(GrantPaidApiRequest request, CancellationToken token)
+    [HttpPut("grants")]
+    [RequestSizeLimit(4096)]
+    public async Task<IActionResult> UpdateGrant(GrantPaidApiRequest request, CancellationToken token)
     {
         var adminId = users.GetUserId(User);
         if (!access.IsAdministrator(adminId)) return Forbid();
@@ -51,27 +74,36 @@ public sealed class PaidApiAccessController(
         if (user is null || !user.EmailConfirmed)
             return NotFound(new { error = "No verified Signal account matches that email address." });
         if (access.IsAdministrator(user.Id))
-            return BadRequest(new { error = "The administrator already has paid API access." });
+            return BadRequest(new { error = "The administrator already has access to every feature." });
 
-        // Use Identity's existing role tables. These statements are idempotent
-        // and the unique indexes protect against overlapping admin requests.
-        var candidateRoleId = Guid.NewGuid().ToString();
-        await database.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            INSERT OR IGNORE INTO AspNetRoles (Id, Name, NormalizedName, ConcurrencyStamp)
-            VALUES ({candidateRoleId}, {PaidApiAccess.GrantRole}, {PaidApiAccess.GrantRoleKey}, {candidateRoleId})
-            """, token);
-        var changed = await database.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            INSERT OR IGNORE INTO AspNetUserRoles (UserId, RoleId)
-            SELECT u.Id, r.Id FROM AspNetUsers u CROSS JOIN AspNetRoles r
-            WHERE u.Id = {user.Id} AND u.EmailConfirmed = 1 AND r.NormalizedName = {PaidApiAccess.GrantRoleKey}
-            """, token);
-        if (changed == 0 && !await PaidApiAccess.GrantedUserIds(database).ContainsAsync(user.Id, token))
+        var requested = request.Features.Distinct(StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        var features = PaidApiAccess.Features.Where(feature => requested.Contains(feature.ToString()) && !access.IsFree(feature)).ToArray();
+        if (features.Length != requested.Count)
+            return BadRequest(new { error = "Choose from the available paid features." });
+
+        await using var transaction = await database.Database.BeginTransactionAsync(token);
+        if (!await database.Users.AnyAsync(candidate => candidate.Id == user.Id && candidate.EmailConfirmed, token))
             return Conflict(new { error = "That account changed during the grant. Please try again." });
-        if (changed != 0)
-            logger.LogInformation("Paid API access granted by {AdministratorId} to {UserId}.", adminId, user.Id);
-        return Ok(new { user.Id, user.Email });
+        await DeleteGrantsAsync(user.Id, token);
+        foreach (var feature in features)
+        {
+            var roleId = Guid.NewGuid().ToString();
+            var key = PaidApiAccess.GrantRoleKey(feature);
+            await database.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                INSERT OR IGNORE INTO AspNetRoles (Id, Name, NormalizedName, ConcurrencyStamp)
+                VALUES ({roleId}, {key}, {key}, {roleId})
+                """, token);
+            await database.Database.ExecuteSqlInterpolatedAsync(
+                $"""
+                INSERT INTO AspNetUserRoles (UserId, RoleId)
+                SELECT {user.Id}, Id FROM AspNetRoles WHERE NormalizedName = {key}
+                """, token);
+        }
+        await transaction.CommitAsync(token);
+        logger.LogInformation("Paid features updated by {AdministratorId} for {UserId}: {Features}.",
+            adminId, user.Id, string.Join(", ", features));
+        return Ok(new { user.Id, user.Email, features = features.Select(feature => feature.ToString()).ToArray() });
     }
 
     [HttpDelete("grants/{userId}")]
@@ -82,16 +114,47 @@ public sealed class PaidApiAccessController(
         if (access.IsAdministrator(userId))
             return BadRequest(new { error = "The administrator's access cannot be revoked here." });
 
-        var changed = await database.Database.ExecuteSqlInterpolatedAsync(
-            $"""
-            DELETE FROM AspNetUserRoles WHERE UserId = {userId} AND RoleId IN (
-                SELECT Id FROM AspNetRoles WHERE NormalizedName = {PaidApiAccess.GrantRoleKey}
-            )
-            """, token);
+        var changed = await DeleteGrantsAsync(userId, token);
         if (changed != 0)
             logger.LogInformation("Paid API access revoked by {AdministratorId} for {UserId}.", adminId, userId);
         return NoContent();
     }
+
+    private Task<int> DeleteGrantsAsync(string userId, CancellationToken token)
+    {
+        var pattern = PaidApiAccess.GrantRolePrefix + "%";
+        return database.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            DELETE FROM AspNetUserRoles WHERE UserId = {userId} AND RoleId IN (
+                SELECT Id FROM AspNetRoles WHERE NormalizedName = {PaidApiAccess.LegacyGrantRoleKey}
+                    OR NormalizedName LIKE {pattern}
+            )
+            """, token);
+    }
+
+    private static FeatureChoice Describe(PaidApiFeature feature) => new(feature.ToString(), feature switch
+    {
+        PaidApiFeature.RecordedAudio => "Recorded narration",
+        PaidApiFeature.VoiceTranscription => "Cloud voice transcription",
+        PaidApiFeature.Translation => "Cloud translation",
+        PaidApiFeature.ArticleAnalysis => "Article summaries and text analysis",
+        PaidApiFeature.MapWeather => "Azure weather and location lookup",
+        PaidApiFeature.InteractiveMaps => "Interactive maps and radar",
+        PaidApiFeature.SignalBot => "Signal Bot",
+        PaidApiFeature.ProductWatch => "Product Watch AI",
+        PaidApiFeature.AiTextLookup => "AI lookup and translation fallback",
+        PaidApiFeature.AiArticleLocations => "AI article location extraction",
+        PaidApiFeature.MarketQuotes => "Twelve Data market quotes",
+        PaidApiFeature.ImageAnalysis => "Cloud image analysis",
+        PaidApiFeature.ContentSafety => "Cloud content safety",
+        PaidApiFeature.PdfReading => "Cloud PDF reading",
+        PaidApiFeature.SemanticSearch => "Cloud semantic search",
+        _ => throw new ArgumentOutOfRangeException(nameof(feature))
+    });
+
+    private sealed record FeatureChoice(string Id, string Label);
 }
 
-public sealed record GrantPaidApiRequest([Required, EmailAddress, StringLength(254)] string Email);
+public sealed record GrantPaidApiRequest(
+    [Required, EmailAddress, StringLength(254)] string Email,
+    [Required, MaxLength(32)] string[] Features);

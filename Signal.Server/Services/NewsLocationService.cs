@@ -607,7 +607,7 @@ public sealed partial class NewsLocationService(
 
                 var chat = await foundry.CompleteChatAsync(
                     messages,
-                    new FoundryChatOptions(Temperature: 0.1, MaxTokens: 1400, JsonObjectResponse: true, Deployment: null),
+                    new FoundryChatOptions(Temperature: 0.1, MaxTokens: 1400, JsonObjectResponse: true, Feature: PaidApiFeature.AiArticleLocations),
                     cancellationToken);
 
                 var parsed = ParseFoundryBatchResponse(chat.Content);
@@ -719,7 +719,7 @@ public sealed partial class NewsLocationService(
         if (TryLookupBuiltIn(normalized, out var builtIn) && builtIn is not null)
             return builtIn;
 
-        var allowAzure = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(cancellationToken));
+        var allowAzure = mapsOptions.Value.Enabled && (access is null || await access.CanUseAsync(PaidApiFeature.MapWeather, cancellationToken));
         var cacheKey = $"news-geocode:{allowAzure}:{normalized.ToLowerInvariant()}";
         if (cache.TryGetValue(cacheKey, out CachedGeocodeEntry? cached) && cached is not null)
             return cached.Location;

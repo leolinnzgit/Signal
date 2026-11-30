@@ -160,6 +160,8 @@ public sealed class SignalBotService(
             throw new ArgumentException("Choose a news topic or enter a question for Signal Bot to analyze.");
         }
 
+        if (!await foundry.CanUseFeatureAsync(PaidApiFeature.SignalBot, cancellationToken))
+            throw new FoundryServiceException(PaidApiAccess.DeniedMessage, StatusCodes.Status403Forbidden);
         if (!foundry.Enabled)
         {
             throw new FoundryServiceException(

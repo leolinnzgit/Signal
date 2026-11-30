@@ -89,7 +89,7 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return new(false, "Azure Maps has not been configured yet.", [], DateTime.UtcNow);
-        if (access is not null && !await access.CanUseAsync(token))
+        if (access is not null && !await access.CanUseAsync(PaidApiFeature.MapWeather, token))
             return new(false, PaidApiAccess.DeniedMessage, [], DateTime.UtcNow);
 
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
@@ -146,7 +146,7 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return EmptyConditions("Azure Maps has not been configured yet.");
-        if (access is not null && !await access.CanUseAsync(token))
+        if (access is not null && !await access.CanUseAsync(PaidApiFeature.MapWeather, token))
             return EmptyConditions(PaidApiAccess.DeniedMessage);
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             return EmptyConditions("Invalid location coordinates.");
@@ -208,7 +208,7 @@ public sealed class AzureMapsWeatherService(
     {
         if (!Enabled)
             return EmptyMinuteForecast("Azure Maps has not been configured yet.");
-        if (access is not null && !await access.CanUseAsync(token))
+        if (access is not null && !await access.CanUseAsync(PaidApiFeature.MapWeather, token))
             return EmptyMinuteForecast(PaidApiAccess.DeniedMessage);
         if (!EarthquakeFeed.ValidLocation(latitude, longitude))
             return EmptyMinuteForecast("Invalid location coordinates.");
