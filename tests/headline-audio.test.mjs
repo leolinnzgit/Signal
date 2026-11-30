@@ -38,6 +38,7 @@ test("browser briefings narrate completion with saved preferences and stop on cl
         useRef: (current) => ({ current }),
         useMemo: (create) => create(),
         useEffect: (callback, dependencies) => effects.push({ callback, dependencies }),
+        useEffectEvent: (callback) => callback,
       },
       "react/jsx-runtime": { jsx, jsxs: jsx },
       "react-dom": { createPortal: (node) => node },
@@ -53,7 +54,7 @@ test("browser briefings narrate completion with saved preferences and stop on cl
     };
     const exports = {};
     runInNewContext(code, { exports, require: (name) => modules[name],
-      navigator: { language: "en-NZ" }, document: { hidden: false, fullscreenElement: null, body: {} },
+      navigator: { language: "en-NZ", userAgent: "Windows" }, document: { hidden: false, fullscreenElement: null, body: {} },
       window: { speechSynthesis: { getVoices: () => [] }, SpeechSynthesisUtterance: class {} },
       localStorage: { getItem: () => JSON.stringify({ rate: 1.2, voices: { en: "Saved voice" } }) },
     });

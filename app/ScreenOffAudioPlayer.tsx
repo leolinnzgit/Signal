@@ -199,8 +199,9 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   function toggle() {
     const element = audio.current;
     if (!element || !track) return;
-    if (!element.paused) pause();
-    else void element.play().catch(() => { setError("Tap Play on the audio controls to start listening."); setPaused(true); });
+    if (!element.paused) { pause(); return; }
+    playbackRequested.current = true;
+    void element.play().catch(() => { setError("Tap Play on the audio controls to start listening."); setPaused(true); });
   }
   function navigate(nextIndex: number) {
     if (!track || !audio.current) return;

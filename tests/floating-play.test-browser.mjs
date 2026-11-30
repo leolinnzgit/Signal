@@ -70,6 +70,21 @@ try {
         }
         return play.call(this);
       };
+      window.spokenHeadlines = [];
+      window.SpeechSynthesisUtterance = class extends EventTarget {
+        constructor(text) { super(); this.text = text; }
+      };
+      const synth = window.speechSynthesis;
+      synth.getVoices = () => [{ name: "Device English", voiceURI: "device", lang: "en-NZ", localService: true }];
+      synth.cancel = () => {};
+      synth.resume = () => {};
+      synth.speak = utterance => {
+        window.spokenHeadlines.push(utterance.text);
+        if (window.requireSpeechTap && !window.inClick) utterance.onerror({ error: "not-allowed" });
+        else utterance.onstart();
+      };
+      window.addEventListener("click", () => { window.inClick = true; }, true);
+      window.addEventListener("click", () => { window.inClick = false; });
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`, { waitUntil: "domcontentloaded" });
     const audio = page.locator('audio[aria-label="Screen-off audio briefing"]');
@@ -100,8 +115,40 @@ try {
     await audio.waitFor({ state: "detached" });
     await page.locator(".floating-play-random").click();
     await playing();
+    await page.getByRole("button", { name: "Close headline playback", exact: true }).click();
+    await audio.waitFor({ state: "detached" });
+
+    let deniedRecordings = 0;
+    await page.route("**/api/article-audio-stream", route => {
+      deniedRecordings++;
+      const code = deniedRecordings === 1 ? "access" : "quota";
+      return route.fulfill({ status: 503, json: { error: "Recorded voice unavailable", code } });
+    });
+    const dialog = page.getByRole("dialog", { name: "Unread headline playback" });
+    await page.locator(".floating-play-random").click();
+    await page.waitForFunction(() => window.spokenHeadlines.length === 1);
+    await dialog.getByRole("button", { name: "Pause headline playback" }).waitFor();
+    assert.match(await page.evaluate(() => window.spokenHeadlines[0]), /Floating Play test story/);
+    await dialog.getByRole("button", { name: "Close headline playback", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+
+    await page.evaluate(() => { window.requireSpeechTap = true; });
+    await page.locator(".floating-play-random").click();
+    await dialog.getByText("Tap Resume to start browser voice").waitFor();
+    assert.equal(await page.evaluate(() => window.spokenHeadlines.length), 2);
+    await dialog.getByRole("button", { name: "Resume headline playback" }).click();
+    await dialog.getByRole("button", { name: "Pause headline playback" }).waitFor();
+    await dialog.getByRole("button", { name: "Close headline playback", exact: true }).click();
+    await dialog.waitFor({ state: "detached" });
+
+    await page.evaluate(() => { window.requireSpeechTap = false; });
+    await page.locator(".floating-play-random").click();
+    await page.waitForFunction(() => window.spokenHeadlines.length === 4);
+    await dialog.getByRole("button", { name: "Pause headline playback" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.spokenHeadlines), Array(4).fill("Floating Play test story."));
+    assert.equal(deniedRecordings, 2, "The next Play skips the exhausted provider");
     assert.deepEqual(errors, []);
-    console.log(`PASS ${mobile ? "installed Android" : "desktop"}: floating Play and random Play autostart, pause persists, minimize/restore continues, blocked autoplay recovers`);
+    console.log(`PASS ${mobile ? "installed Android" : "desktop"}: floating Play and random Play autostart, pause persists, minimize/restore continues, recorded and browser voice retries recover`);
     await context.close();
   }
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

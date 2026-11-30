@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import MinimizedAudioPlayer from "./MinimizedAudioPlayer";
 import SmartFocalImage from "./SmartFocalImage";
@@ -47,13 +47,13 @@ type HeadlinePlayerProps = {
 
 export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides = {}, startWithScreenOffAudio = false, randomized = false, suspended = false, minimized = false, onMinimize, onRestore, onArticleRead, onOpenArticle, onListenArticle, onClose, onToggleBookmark, bookmarkingUrls, onHandBookmark }: HeadlinePlayerProps) {
   const [index, setIndex] = useState(0);
-  const [paused, setPaused] = useState(() => startWithScreenOffAudio && speechQuotaLimited()
-    && browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
+  const [paused, setPaused] = useState(false);
   const [seconds, setSeconds] = useState(6);
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [speechSupported] = useState(() => "speechSynthesis" in window && "SpeechSynthesisUtterance" in window);
   const [readAloud, setReadAloud] = useState(speechSupported);
   const [speechError, setSpeechError] = useState(false);
+  const [speechNeedsGesture, setSpeechNeedsGesture] = useState(false);
   const [screenOffAudio, setScreenOffAudio] = useState(() => startWithScreenOffAudio && !(speechSupported && speechQuotaLimited()));
   const [screenOffPaused, setScreenOffPaused] = useState(true);
   const [fullscreen, setFullscreen] = useState(() => !!document.fullscreenElement);
@@ -96,10 +96,20 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   function toggleBrowserPlayback() {
     if (paused) {
       // Resume inside the tap on browsers that require activation for speech.
-      playback.current?.setPaused(false);
+      if (speechNeedsGesture) {
+        playback.current?.dispose();
+        playback.current = createPlayback();
+        setSpeechNeedsGesture(false);
+      }
       setPaused(false);
+      playback.current?.setPaused(false);
     } else pausePlayback();
   }
+
+  const toggleFromKeyboard = useEffectEvent(() => {
+    if (screenOffControls.current) screenOffControls.current.toggle();
+    else toggleBrowserPlayback();
+  });
 
   function renderBookmarkAction(story: FollowedArticle): ReactNode {
     if (!onToggleBookmark) return null;
@@ -115,12 +125,15 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   useHandGestureTarget(20, !suspended, (action) => {
     if (action === "bookmark") return article && onHandBookmark ? onHandBookmark(article) : "No current headline to bookmark.";
     if (screenOffAudio) return undefined;
-    if (action === "toggle-playback") {
-      if (paused) { setPaused(false); return "Headline playback resumed. Tap Resume if your browser blocks audio."; }
-      pausePlayback(); return "Headline playback paused.";
+    if (action === "pause" || (action === "toggle-playback" && !paused)) {
+      pausePlayback();
+      return "Headline playback paused.";
     }
-    if (action === "pause") { pausePlayback(); return "Headline playback paused."; }
-    if (action === "resume") { setPaused(false); return "Headline playback resumed. Tap Resume if your browser blocks audio."; }
+    if (action === "resume" || action === "toggle-playback") {
+      if (speechNeedsGesture) return "Tap Resume to start browser voice.";
+      setPaused(false);
+      return "Headline playback resumed.";
+    }
     if (action === "next" || action === "previous") {
       setIndex((current) => Math.max(0, Math.min(articles.length, current + (action === "next" ? 1 : -1))));
       return action === "next" ? "Next headline." : "Previous headline.";
@@ -180,16 +193,25 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
     onArticleRead(article);
   }, [article, onArticleRead, screenOffAudio, suspended]);
 
-  useEffect(() => {
-    if (suspended || screenOffAudio || !title || (completed && !readAloud)) return;
+  function createPlayback() {
+    if (suspended || screenOffAudio || !title || (completed && !readAloud)) return null;
     const current = createHeadlinePlayback({
       title,
-      seconds: completed ? 0 : 6,
+      seconds: completed ? 0 : seconds,
       readAloud,
       preferredVoiceId,
       rate: speechPreferences.rate,
       onAdvance: () => { if (!completed) setIndex((currentIndex) => currentIndex + 1); },
-      onSpeechError: () => { setSpeechError(true); setReadAloud(false); },
+      onSpeechError: (reason) => {
+        if (reason === "not-allowed" || reason === "start-timeout") {
+          current.setPaused(true);
+          setSpeechNeedsGesture(true);
+          setPaused(true);
+        } else {
+          setSpeechError(true);
+          setReadAloud(false);
+        }
+      },
     }, {
       speech: speechSupported ? listeningSpeech(() => {
         current.setPaused(true, true);
@@ -197,12 +219,17 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
       }) : undefined,
       createUtterance: speechSupported ? (text) => new SpeechSynthesisUtterance(text) : undefined,
       language: navigator.language,
+      preferDeviceVoice: browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints),
       now: () => performance.now(),
       schedule: (callback, milliseconds) => window.setTimeout(callback, milliseconds),
       clear: (id) => window.clearTimeout(id),
     });
-    playback.current = current;
-    return () => { current.dispose(); playback.current = null; };
+    return current;
+  }
+
+  useEffect(() => {
+    playback.current = createPlayback();
+    return () => { playback.current?.dispose(); playback.current = null; };
   }, [completed, index, preferredVoiceId, readAloud, screenOffAudio, speechPreferences.rate, speechSupported, title, suspended]);
 
   useEffect(() => {
@@ -250,8 +277,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
       const isControl = target instanceof HTMLElement && target.matches("button, a, select, input, textarea, audio");
       if (event.key === " " && !isControl) {
         event.preventDefault();
-        if (screenOffControls.current) screenOffControls.current.toggle();
-        else setPaused((current) => !current);
+        toggleFromKeyboard();
       }
       if (event.key === "ArrowRight" && !(target instanceof HTMLSelectElement)) {
         event.preventDefault();
@@ -329,7 +355,8 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
         onUnavailable={speechSupported ? (resume) => {
           setReadAloud(true);
           setSpeechError(false);
-          setPaused(!resume || browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints));
+          setSpeechNeedsGesture(false);
+          setPaused(!resume);
           setScreenOffAudio(false);
         } : undefined}
         onExit={() => { pausePlayback(); setScreenOffAudio(false); }} />
@@ -409,12 +436,12 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
                 disabled={!speechSupported}
                 aria-pressed={readAloud}
                 aria-label={readAloud ? "Mute headline read-aloud" : "Enable headline read-aloud"}
-                onClick={() => { setSpeechError(false); setReadAloud((current) => !current); }}
+                onClick={() => { setSpeechError(false); setSpeechNeedsGesture(false); setReadAloud((current) => !current); }}
               >
                 {speechSupported ? readAloud ? "Voice on" : "Voice off" : "Voice unavailable"}
               </button>
               <span className="headline-player-status" role="status">
-                {paused ? "Paused" : speechError ? "Voice unavailable · continuing silently" : readAloud && !voicesReady ? "Preparing voice" : readAloud ? "Reading aloud" : "Auto-playing"}
+                {speechNeedsGesture ? "Tap Resume to start browser voice" : paused ? "Paused" : speechError ? "Voice unavailable · continuing silently" : readAloud && !voicesReady ? "Preparing voice" : readAloud ? "Reading aloud" : "Auto-playing"}
               </span>
             </div>
           </div>
