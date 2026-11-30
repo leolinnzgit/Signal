@@ -9,9 +9,12 @@ internal static class ArticleAudioStreamChecks
     private static void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
     internal static async Task RunAsync()
     {
+        await CheckReconnectAsync();
         using var client = new HttpClient(new Voices());
         var options = Options.Create(new AzureSpeechOptions { Provider = "Azure", Key = "fake-speech-key-for-streaming-tests", Region = "eastus" });
-        var renderer = new AzureSpeechAudioRenderer(options, client, new AzureSpeechSynthesizer(options), Path.GetTempPath());
+        var azure = new AzureSpeechSynthesizer(options);
+        await CheckTokenQuotaAsync(azure, options.Value);
+        var renderer = new AzureSpeechAudioRenderer(options, client, azure, Path.GetTempPath());
         var synth = new FakeStream();
         var service = new ArticleAudioStreamService(renderer, synth);
         var request = new HeadlineAudioRequest(["News <with> & punctuation.", "中文新聞。"], 3,
@@ -69,7 +72,68 @@ internal static class ArticleAudioStreamChecks
             try { await service.CreateAsync("invalid-owner", invalid, CancellationToken.None); throw new Exception("An oversized stream was accepted."); }
             catch (ArgumentException) { }
         }
-        Console.WriteLine("Article streaming passed early bytes, owner isolation, duplicate-start protection, cancellation, voice fallback, replay and bounded multi-batch timing.");
+        Console.WriteLine("Article streaming passed reconnect, early audio, cancellation, replay and bounded multi-batch timing.");
+    }
+
+    private static async Task CheckReconnectAsync()
+    {
+        foreach (var (code, sentAudio, recover, shouldRetry) in new[]
+        {
+            ("authentication", false, true, true),
+            ("connection", false, true, true),
+            ("authentication", true, false, false),
+            ("quota", false, false, false),
+            ("authentication", false, false, true)
+        })
+        {
+            var attempts = new List<bool>();
+            var audio = new List<byte>();
+            try
+            {
+                var duration = await AzureSpeechSynthesizer.StreamWithReconnectAsync(async (reconnect, write) =>
+                {
+                    attempts.Add(reconnect);
+                    if (sentAudio || (reconnect && recover)) await write([42], CancellationToken.None);
+                    if (!reconnect || !recover) throw new HeadlineAudioUnavailableException(code, "Test Speech failure");
+                    return TimeSpan.FromSeconds(2);
+                }, (bytes, _) => { audio.AddRange(bytes); return Task.CompletedTask; }, CancellationToken.None);
+                Assert(recover && duration == TimeSpan.FromSeconds(2), "The retry did not finish with the recorded audio duration.");
+            }
+            catch (HeadlineAudioUnavailableException error) when (!recover && error.Code == code) { }
+            Assert(attempts.SequenceEqual(shouldRetry ? [false, true] : [false]), $"Unexpected retry behavior for {code}.");
+            Assert(audio.Count == (sentAudio || recover ? 1 : 0), "A reconnect lost or replayed audio bytes.");
+        }
+    }
+
+    private static async Task CheckTokenQuotaAsync(AzureSpeechSynthesizer azure, AzureSpeechOptions options)
+    {
+        foreach (var (status, body, code) in new[]
+        {
+            (HttpStatusCode.Forbidden, "Out of call volume quota for SpeechServices F0 pricing tier.", "quota"),
+            (HttpStatusCode.Forbidden, "Access denied by resource policy.", "authentication"),
+            (HttpStatusCode.TooManyRequests, "Too many requests.", "quota")
+        })
+        {
+            using var factory = new SpeechTokenClient(status, body);
+            try
+            {
+                await azure.RequestTokenAsync(factory, options, CancellationToken.None);
+                throw new Exception("A rejected token request was accepted.");
+            }
+            catch (HeadlineAudioUnavailableException exception) when (exception.Code == code) { }
+        }
+    }
+
+    private sealed class SpeechTokenClient(HttpStatusCode status, string body) : HttpMessageHandler, IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Assert(request.Method == HttpMethod.Post && request.RequestUri?.AbsoluteUri == "https://eastus.api.cognitive.microsoft.com/sts/v1.0/issueToken",
+                "The retry token request used an unexpected endpoint.");
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body) });
+        }
     }
 
     private sealed class Voices : HttpMessageHandler

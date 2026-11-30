@@ -158,6 +158,8 @@ builder.Services.AddSingleton(services => new PaidApiBudget(
 builder.Services.Configure<AzureSpeechOptions>(builder.Configuration.GetSection(AzureSpeechOptions.SectionName));
 builder.Services.AddHttpClient(nameof(AzureSpeechAudioRenderer), client => client.Timeout = TimeSpan.FromSeconds(20))
     .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false }).WithPaidApiBudget(PaidApi.SpeechSynthesis);
+builder.Services.AddHttpClient(AzureSpeechSynthesizer.TokenClientName, client => client.Timeout = TimeSpan.FromSeconds(12))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddSingleton<AzureSpeechSynthesizer>();
 builder.Services.AddSingleton<AzureSpeechTranscriber>();
 builder.Services.AddHttpClient(AzureSpeechTranscriber.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(20))

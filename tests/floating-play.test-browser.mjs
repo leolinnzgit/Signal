@@ -242,6 +242,9 @@ try {
       }
       await page.waitForFunction(() => window.spokenHeadlines.length === 1);
       assert.equal(await page.evaluate(() => window.spokenHeadlines[0]), "Third bulletin.", `${failure} resumes at the interrupted story`);
+      const quotaNotice = dialog.getByRole("status").filter({ hasText: "Azure Speech reached its usage limit" });
+      if (failure === "quota") await quotaNotice.waitFor();
+      else assert.equal(await quotaNotice.count(), 0, "A media error does not imply Azure quota exhaustion");
       await dialog.getByLabel("Seconds per title").selectOption("3");
       await page.evaluate(() => window.finishHeadlineSpeech());
       await page.waitForFunction(() => window.spokenHeadlines.length === 2);

@@ -28,7 +28,7 @@ type Props = {
   renderBookmarkAction: (article: FollowedArticle) => ReactNode;
   onClose: () => void;
   onExit: () => void;
-  onUnavailable?: (index: number, resume: boolean) => void;
+  onUnavailable?: (index: number, resume: boolean, code?: string) => void;
   onPausedChange?: (paused: boolean) => void;
 };
 
@@ -61,14 +61,14 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
   // Bookmark updates change article metadata without changing the narration.
   const narrationKey = useMemo(() => JSON.stringify(articles.map((item) => item.title)), [articles]);
 
-  function switchToBrowser(timings = starts) {
+  function switchToBrowser(timings = starts, code?: string) {
     if (!onUnavailable) return false;
     if (switchedToBrowser.current) return true;
     switchedToBrowser.current = true;
     // Media errors can reset the native playhead. Keep the last displayed
     // headline and use any newer bookmarks to locate the interrupted one.
     const playheadIndex = audioHeadlineIndex(timings, audio.current?.currentTime ?? 0);
-    onUnavailable(Math.max(lastIndex.current, playheadIndex), playbackRequested.current);
+    onUnavailable(Math.max(lastIndex.current, playheadIndex), playbackRequested.current, code);
     return true;
   }
 
@@ -91,7 +91,7 @@ export default function ScreenOffAudioPlayer({ ref, closeButton, fullscreenContr
     setPreparedCount(0);
     function handleFailure(reason: unknown, message: string, timings: number[] = []) {
       if (abort.signal.aborted) return;
-      if (reason instanceof RecordingUnavailableError && switchToBrowser(timings)) return;
+      if (reason instanceof RecordingUnavailableError && switchToBrowser(timings, reason.code)) return;
       setError(reason instanceof Error ? reason.message : message);
     }
     const useRecording = (prepared: PreparedHeadlineAudio) => {

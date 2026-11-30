@@ -17,6 +17,9 @@ it also plays with the screen off. Muted browser briefings finish silently.
 
 If recorded playback fails during a briefing, Browser voice picks up at the
 interrupted headline and continues through the rest of the queue.
+Signal first tries to reconnect authentication or connection failures that
+occur before a batch sends any audio. If Azure reports a quota limit, the
+briefing shows why it switched voices.
 
 Headline playback shows a stock quote for the current headline's followed topics,
 including when playback starts from **All topics**. Saved ticker overrides apply

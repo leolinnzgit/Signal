@@ -55,6 +55,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   const [readAloud, setReadAloud] = useState(speechSupported);
   const [speechError, setSpeechError] = useState(false);
   const [speechNeedsGesture, setSpeechNeedsGesture] = useState(false);
+  const [recordedQuotaReached, setRecordedQuotaReached] = useState(() => startWithScreenOffAudio && speechSupported && speechQuotaLimited());
   const [screenOffAudio, setScreenOffAudio] = useState(() => startWithScreenOffAudio && !(speechSupported && speechQuotaLimited()));
   const [screenOffPaused, setScreenOffPaused] = useState(true);
   const [fullscreen, setFullscreen] = useState(() => !!document.fullscreenElement);
@@ -370,8 +371,9 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
         onArticleRead={(item) => { if (!readUrls.current.has(item.url)) { readUrls.current.add(item.url); onArticleRead(item); } }}
         onIndexChange={setIndex} onOpenArticle={onOpenArticle} onListenArticle={onListenArticle} onClose={onClose}
         renderBookmarkAction={renderBookmarkAction}
-        onUnavailable={speechSupported ? (nextIndex, resume) => {
+        onUnavailable={speechSupported ? (nextIndex, resume, code) => {
           setIndex(nextIndex);
+          setRecordedQuotaReached(code === "quota");
           setReadAloud(true);
           setSpeechError(false);
           setSpeechNeedsGesture(false);
@@ -395,6 +397,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
           <button ref={closeButton} type="button" onClick={onClose} aria-label="Close headline playback" title="Close (Esc)">&#215;</button>
         </div>
       </header>
+      {recordedQuotaReached && <p role="status">Azure Speech reached its usage limit. This briefing is using Browser voice.</p>}
       <BriefingMarketPrice quote={marketQuote} />
       <div className="headline-player-stage" aria-live={readAloud && !speechError ? "off" : "polite"} aria-atomic="true">
         {completed ? (

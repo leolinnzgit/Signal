@@ -56,9 +56,13 @@ public sealed class ArticleAudioStreamController(
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return new EmptyResult(); }
         catch (Exception exception)
         {
-            logger.LogWarning(exception, "Article audio streaming stopped.");
+            var failure = session.Status;
+            logger.LogWarning(exception, "Article audio streaming stopped ({Code}).", failure.Code ?? "stream");
+            // An Azure rejection leaves any existing MP3 playable. The status
+            // request reports the failure and tells the player where to resume.
+            if (Response.HasStarted && failure.Code == "quota") return new EmptyResult();
             if (Response.HasStarted) { HttpContext.Abort(); return new EmptyResult(); }
-            return StatusCode(503, new { error = session.Status.Error });
+            return StatusCode(503, new { error = failure.Error, code = failure.Code });
         }
     }
 }
