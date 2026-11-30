@@ -75,13 +75,20 @@ try {
         constructor(text) { super(); this.text = text; }
       };
       const synth = window.speechSynthesis;
+      let speaking = false;
+      Object.defineProperty(synth, "speaking", { get: () => speaking });
       synth.getVoices = () => [{ name: "Device English", voiceURI: "device", lang: "en-NZ", localService: true }];
-      synth.cancel = () => {};
+      synth.cancel = () => { speaking = false; };
+      synth.pause = () => {};
       synth.resume = () => {};
       synth.speak = utterance => {
         window.spokenHeadlines.push(utterance.text);
         if (window.requireSpeechTap && !window.inClick) utterance.onerror({ error: "not-allowed" });
-        else utterance.onstart();
+        else { speaking = true; window.activeHeadlineSpeech = utterance; utterance.onstart(); }
+      };
+      window.setPageHidden = hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
       };
       window.addEventListener("click", () => { window.inClick = true; }, true);
       window.addEventListener("click", () => { window.inClick = false; });
@@ -103,6 +110,15 @@ try {
     await playing();
     await page.getByRole("button", { name: "Restore audio player", exact: true }).click();
     await playing();
+    await page.evaluate(() => { window.setPageHidden(true); });
+    await playing();
+    const stoppedAt = await audio.evaluate(element => { element.pause(); return element.currentTime; });
+    await page.evaluate(() => { window.setPageHidden(false); });
+    await page.getByRole("button", { name: "Play audio briefing", exact: true }).click();
+    await page.waitForFunction(position => {
+      const element = document.querySelector('audio[aria-label="Screen-off audio briefing"]');
+      return element && !element.paused && element.currentTime > position;
+    }, stoppedAt);
     await page.getByRole("button", { name: "Close headline playback", exact: true }).click();
     await audio.waitFor({ state: "detached" });
     await page.evaluate(() => { window.blockNextBriefingPlay = true; });
@@ -147,8 +163,45 @@ try {
     await dialog.getByRole("button", { name: "Pause headline playback" }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.spokenHeadlines), Array(4).fill("Floating Play test story."));
     assert.equal(deniedRecordings, 2, "The next Play skips the exhausted provider");
+
+    let speechAttempts = 4;
+    if (mobile) {
+      await dialog.getByRole("button", { name: "Minimize audio player", exact: true }).click();
+      await page.getByRole("button", { name: "Pause audio", exact: true }).waitFor();
+      await page.evaluate(() => { window.setPageHidden(true); });
+      await page.getByRole("button", { name: "Play audio", exact: true }).waitFor();
+      await page.evaluate(() => {
+        window.activeHeadlineSpeech.onend?.();
+        window.requireSpeechTap = true;
+        window.setPageHidden(false);
+      });
+      assert.equal(await page.evaluate(() => window.spokenHeadlines.length), speechAttempts, "Returning to the app waits for Resume");
+      await page.getByRole("button", { name: "Play audio", exact: true }).click();
+      await page.waitForFunction(count => window.spokenHeadlines.length === count, ++speechAttempts);
+      await page.getByRole("button", { name: "Pause audio", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Restore audio player", exact: true }).click();
+    }
+    await page.evaluate(() => { window.activeHeadlineSpeech.onerror({ error: "interrupted" }); });
+    await dialog.getByRole("button", { name: "Resume headline playback" }).click();
+    await page.waitForFunction(count => window.spokenHeadlines.length === count, ++speechAttempts);
+    await dialog.getByRole("button", { name: "Pause headline playback" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.spokenHeadlines), Array(speechAttempts).fill("Floating Play test story."));
+
+    if (mobile) {
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.route("**/api/article-audio-stream", async route => {
+        await page.evaluate(() => { window.setPageHidden(true); });
+        await route.fulfill({ status: 503, json: { error: "Recording stopped", code: "access" } });
+      }, { times: 1 });
+      await page.locator(".floating-play-random").click();
+      await dialog.getByRole("button", { name: "Resume headline playback" }).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.spokenHeadlines), [], "A recording that fails in the background waits for Resume");
+      await page.evaluate(() => { window.setPageHidden(false); });
+      await dialog.getByRole("button", { name: "Resume headline playback" }).click();
+      await page.waitForFunction(() => window.spokenHeadlines.length === 1);
+    }
     assert.deepEqual(errors, []);
-    console.log(`PASS ${mobile ? "installed Android" : "desktop"}: floating Play and random Play autostart, pause persists, minimize/restore continues, recorded and browser voice retries recover`);
+    console.log(`PASS ${mobile ? "installed Android" : "desktop"}: floating Play and random Play autostart, pause persists, minimize/restore continues, playback recovers after backgrounding and interruptions`);
     await context.close();
   }
 } finally { await browser?.close(); await new Promise(resolve => server.close(resolve)); }

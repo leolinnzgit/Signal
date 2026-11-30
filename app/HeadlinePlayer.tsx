@@ -51,6 +51,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
   const [seconds, setSeconds] = useState(6);
   const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [speechSupported] = useState(() => "speechSynthesis" in window && "SpeechSynthesisUtterance" in window);
+  const mobileSpeech = browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints);
   const [readAloud, setReadAloud] = useState(speechSupported);
   const [speechError, setSpeechError] = useState(false);
   const [speechNeedsGesture, setSpeechNeedsGesture] = useState(false);
@@ -203,7 +204,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
       rate: speechPreferences.rate,
       onAdvance: () => { if (!completed) setIndex((currentIndex) => currentIndex + 1); },
       onSpeechError: (reason) => {
-        if (reason === "not-allowed" || reason === "start-timeout") {
+        if (["not-allowed", "start-timeout", "interrupted", "canceled", "audio-busy", "audio-hardware"].includes(reason)) {
           current.setPaused(true);
           setSpeechNeedsGesture(true);
           setPaused(true);
@@ -219,7 +220,8 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
       }) : undefined,
       createUtterance: speechSupported ? (text) => new SpeechSynthesisUtterance(text) : undefined,
       language: navigator.language,
-      preferDeviceVoice: browserSpeechRequiresTap(navigator.userAgent, navigator.maxTouchPoints),
+      preferDeviceVoice: mobileSpeech,
+      restartOnResume: mobileSpeech,
       now: () => performance.now(),
       schedule: (callback, milliseconds) => window.setTimeout(callback, milliseconds),
       clear: (id) => window.clearTimeout(id),
@@ -237,10 +239,26 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
     playback.current?.setSeconds(seconds);
   }, [completed, index, preferredVoiceId, readAloud, seconds, speechPreferences.rate, paused, pageVisible, title, voicesReady, suspended, screenOffAudio]);
 
+  const pauseMobileSpeechInBackground = useEffectEvent(() => {
+    if (!mobileSpeech || !readAloud || screenOffAudio || suspended || completed) return;
+    // Phones can discard speech when the app is hidden. Keep the headline and
+    // start a fresh utterance from the next Resume tap.
+    playback.current?.setPaused(true);
+    setPaused(true);
+  });
+
   useEffect(() => {
-    const updateVisibility = () => setPageVisible(!document.hidden);
+    const updateVisibility = () => {
+      setPageVisible(!document.hidden);
+      if (document.hidden) pauseMobileSpeechInBackground();
+    };
+    const onPageHide = () => pauseMobileSpeechInBackground();
     document.addEventListener("visibilitychange", updateVisibility);
-    return () => document.removeEventListener("visibilitychange", updateVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", updateVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+    };
   }, []);
 
   useEffect(() => {
@@ -356,7 +374,7 @@ export default function HeadlinePlayer({ articles, marketTopic, tickerOverrides 
           setReadAloud(true);
           setSpeechError(false);
           setSpeechNeedsGesture(false);
-          setPaused(!resume);
+          setPaused(!resume || (mobileSpeech && document.hidden));
           setScreenOffAudio(false);
         } : undefined}
         onExit={() => { pausePlayback(); setScreenOffAudio(false); }} />
