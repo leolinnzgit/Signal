@@ -37,6 +37,16 @@ try{
    const mark=page.locator('.brand-mark:visible');assert.match(await mark.getAttribute('src'),new RegExp(season==='standard'?'signal-medallion-64':`signal-${season}`));
    assert.equal(await mark.evaluate(el=>el.complete&&el.naturalWidth>0),true);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   if (loggedIn && season === 'christmas') await page.locator('.hero.compact').waitFor();
+   const festiveStrand = await page.locator(loggedIn ? '.hero' : '.auth-intro').evaluate(el => {
+    const strand = getComputedStyle(el, '::before');
+    return strand.backgroundImage.startsWith('radial-gradient(') && strand.pointerEvents === 'none';
+   });
+   assert.equal(festiveStrand, season === 'christmas', 'Christmas light strand follows the active season');
+   if (!loggedIn && season === 'christmas') {
+    const badgeColor = await page.locator('.seasonal-edition').evaluate(el => getComputedStyle(el).color);
+    assert.equal(badgeColor, theme === 'light' ? 'rgb(156, 61, 75)' : 'rgb(243, 183, 183)');
+   }
    await page.screenshot({path:`work/seasonal/screenshots/${season}-${loggedIn?'dashboard':'login'}-${theme}-${width}.png`,fullPage:true});
   }
   assert.deepEqual(errors,[]);await context.close();
@@ -48,6 +58,8 @@ try{
    await Promise.all([page.waitForURL(`**theme=${season}`),page.getByLabel('Preview theme').selectOption(season)]);
    await page.locator('#watch .wordmark').waitFor();assert.equal(await page.locator('html').getAttribute('data-season'),season);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+   const festiveLights = await page.locator('.watch-area').evaluate(el => getComputedStyle(el).backgroundImage.includes('at 23% 15%'));
+   assert.equal(festiveLights, season === 'christmas', 'Watch preview lights follow the selected season');
    await page.getByRole('button',{name:'Preview disaster warning',exact:true}).click();assert.equal(await page.locator('.urgent-warning .chip').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(179, 38, 30)');
    await page.getByRole('button',{name:'Acknowledge',exact:true}).click();await page.screenshot({path:`work/seasonal/screenshots/${season}-watch-${width}.png`,fullPage:true});
   }

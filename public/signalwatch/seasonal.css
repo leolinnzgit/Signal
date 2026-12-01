@@ -7,6 +7,15 @@ html[data-season="christmas"] {
   --mint: #97dbb7; --muted: #b5cec2; --surface: #223d34; --bg: #0d1b19;
   --season-mark: url('/icons/signal-christmas.svg'); --season-label: "Christmas edition · ";
   --season-glow: #be405d33;
+  --watch-area-background:
+    radial-gradient(circle at 23% 15%, #ffdf92 2px, #efb75760 4px, transparent 13px),
+    radial-gradient(circle at 75% 18%, #f6a5a1 2px, #e46c765c 4px, transparent 12px),
+    radial-gradient(circle at 15% 25%, #b1dfb9 1px, #71bc8a5c 3px, transparent 9px),
+    radial-gradient(circle at 86% 28%, #ffdf92 1px, #efb75760 3px, transparent 10px),
+    radial-gradient(circle at 19% 77%, #f6a5a1 2px, #e46c765c 4px, transparent 12px),
+    radial-gradient(circle at 80% 83%, #ffdf92 2px, #efb75760 4px, transparent 13px),
+    radial-gradient(ellipse at 26% 20%, #edbd4f23, transparent 48%),
+    radial-gradient(ellipse at 76% 78%, var(--season-glow), transparent 52%);
 }
 html[data-season="new-year"] {
   --mint: #f2cf79; --muted: #b9c9df; --surface: #273752; --bg: #101624;
@@ -31,7 +40,9 @@ html[data-season]:not([data-season="standard"]) .wordmark::before {
   content: ""; display: block; width: 32px; height: 32px; margin: 0 auto 8px;
   background: var(--season-mark) center / contain no-repeat;
 }
-html[data-season]:not([data-season="standard"]) .watch-area { background: radial-gradient(ellipse at center, var(--season-glow), transparent 65%); }
+html[data-season]:not([data-season="standard"]) .watch-area {
+  background: var(--watch-area-background, radial-gradient(ellipse at center, var(--season-glow), transparent 65%));
+}
 html[data-season]:not([data-season="standard"]) .screen { background: var(--bg); border-color: #08060c; }
 html[data-season]:not([data-season="standard"]) .clock { background: linear-gradient(var(--bg) 60%, transparent); color: #e4d0e8; }
 html[data-season]:not([data-season="standard"]) .strap { background: linear-gradient(90deg, var(--bg), var(--surface) 20%, var(--bg) 70%, var(--surface)); border-color: color-mix(in srgb, var(--mint) 30%, transparent); }

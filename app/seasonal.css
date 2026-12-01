@@ -23,7 +23,10 @@ html[data-season="christmas"] {
   --red: #216049; --sage: #9c3d4b; --page-background: #f2f5ec;
   --content-background: #fbfcf5; --card-background: #fbfcf5;
   --line: color-mix(in srgb, #173b32 20%, transparent);
-  --provider: #216049; --shimmer-middle: #dce8dc; --season-glow: #be405d1a;
+  --provider: #216049; --shimmer-middle: #dce8dc; --season-glow: #d4a13926;
+  --christmas-wire: #315b4f50;
+  --christmas-gold: #a66b12;
+  --season-edition-color: var(--sage);
 }
 html[data-season="christmas"][data-theme="dark"] {
   --paper-deep: #223d34; --red: #97dbb7; --sage: #f3b7b7;
@@ -32,6 +35,9 @@ html[data-season="christmas"][data-theme="dark"] {
   --line: color-mix(in srgb, #d5e7de 20%, transparent);
   --text-strong-muted: #d5e7de; --text-muted: #b5cec2; --text-soft: #acc7ba;
   --text-faint: #94b2a4; --text-body: #c7ded2; --provider: #97dbb7; --shimmer-middle: #223d34;
+  --season-glow: #e4b75824;
+  --christmas-wire: #b3cbb057;
+  --christmas-gold: #f5d38c;
 }
 html[data-season="christmas"] .brand-mark[data-brand-season="christmas"] { display: block; }
 html[data-season="christmas"] .seasonal-edition [data-brand-season="christmas"] { display: inline; }
@@ -72,9 +78,10 @@ html[data-season="chinese-new-year"] .seasonal-edition [data-brand-season="chine
 html[data-season]:not([data-season="standard"]) .brand-mark-standard { display: none; }
 html[data-season]:not([data-season="standard"]) .seasonal-edition {
   display: flex; align-items: center; width: fit-content; margin: 0 0 1rem;
-  padding: 0.45rem 0.7rem; border: 1px solid color-mix(in srgb, var(--red) 40%, transparent);
-  border-radius: 999px; color: var(--red);
-  background: color-mix(in srgb, var(--red) 7%, var(--page-background));
+  --edition-color: var(--season-edition-color, var(--red));
+  padding: 0.45rem 0.7rem; border: 1px solid color-mix(in srgb, var(--edition-color) 40%, transparent);
+  border-radius: 999px; color: var(--edition-color);
+  background: color-mix(in srgb, var(--edition-color) 7%, var(--page-background));
   font: 700 0.63rem/1.5 "Aptos", "Segoe UI", sans-serif;
   letter-spacing: 0.08em; text-transform: uppercase;
 }
@@ -87,3 +94,32 @@ html[data-season]:not([data-season="standard"]) .auth-intro {
 }
 html[data-season]:not([data-season="standard"]) .hero.compact .seasonal-edition { display: none; }
 html[data-season]:not([data-season="standard"]) .site-header { border-bottom-color: color-mix(in srgb, var(--red) 40%, transparent); }
+
+html[data-season="christmas"] .auth-intro { position: relative; }
+
+/* Fit the strand into the existing top padding, even after the dashboard compacts. */
+html[data-season="christmas"] :is(.auth-intro, .hero)::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 24px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse 4px 5px at 22px 8px, #f7d98f 42%, #d59a35 74%, transparent),
+    radial-gradient(ellipse 4px 5px at 61px 15px, #ef9b9e 42%, #be4d63 74%, transparent),
+    radial-gradient(ellipse 4px 5px at 112px 15px, #b2e5b8 42%, #559c73 74%, transparent),
+    radial-gradient(ellipse 4px 5px at 153px 9px, #f7d98f 42%, #d59a35 74%, transparent),
+    radial-gradient(ellipse 96px 29px at 88px -15px, transparent 96%, var(--christmas-wire) 98% 100%, transparent 102%);
+  background-position: center top;
+  background-size: 176px 24px;
+  background-repeat: repeat-x;
+}
+
+html[data-season="christmas"] .hero.compact::before {
+  transform: scaleY(0.5);
+  transform-origin: top;
+}
+
+html[data-season="christmas"] .seasonal-edition [data-brand-season="christmas"] > span:first-child {
+  color: var(--christmas-gold);
+}
