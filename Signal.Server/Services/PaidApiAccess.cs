@@ -28,7 +28,8 @@ public sealed class PaidApiAccess(
     IHttpContextAccessor http,
     IServiceScopeFactory scopes,
     IConfiguration configuration,
-    IOptions<AzureTranslatorOptions> translator)
+    IOptions<AzureTranslatorOptions> translator,
+    IOptions<AzureSpeechOptions>? speech = null)
 {
     internal const string LegacyGrantRoleKey = "SIGNALPAIDAPIACCESS";
     internal const string GrantRolePrefix = "SIGNALPAIDFEATURE-";
@@ -55,7 +56,9 @@ public sealed class PaidApiAccess(
     }
 
     internal bool IsFree(PaidApiFeature feature) =>
-        feature == PaidApiFeature.Translation && translator.Value is { Enabled: true, FreeTier: true };
+        (feature == PaidApiFeature.Translation && translator.Value is { Enabled: true, FreeTier: true })
+        || (feature is PaidApiFeature.RecordedAudio or PaidApiFeature.VoiceTranscription
+            && speech?.Value is { Enabled: true, FreeTier: true });
 
     internal Task<bool> CanUseAsync(PaidApiFeature feature, CancellationToken token) => CanUseAsync(CurrentUserId, feature, token);
 

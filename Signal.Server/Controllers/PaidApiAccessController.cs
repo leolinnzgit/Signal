@@ -37,6 +37,7 @@ public sealed class PaidApiAccessController(
             isAdmin,
             hasPaidAccess = paid.Length > 0,
             freeTranslation = access.IsFree(PaidApiFeature.Translation),
+            freeSpeech = access.IsFree(PaidApiFeature.RecordedAudio),
             enabledFeatures = paid.Select(Describe),
             grantableFeatures = isAdmin ? PaidApiAccess.Features.Where(feature => !access.IsFree(feature)).Select(Describe) : []
         });

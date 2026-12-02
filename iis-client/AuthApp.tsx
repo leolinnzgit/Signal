@@ -1767,6 +1767,7 @@ type PaidAccessStatus = {
   isAdmin: boolean;
   hasPaidAccess: boolean;
   freeTranslation: boolean;
+  freeSpeech?: boolean;
   enabledFeatures: PaidFeatureChoice[];
   grantableFeatures: PaidFeatureChoice[];
 };
@@ -1842,6 +1843,7 @@ function PaidApiAccessPanel() {
         {status && <p>{status.isAdmin ? "Administrator · All features" :
           status.hasPaidAccess ? status.enabledFeatures.map(feature => feature.label).join(", ") : "Free APIs only"}</p>}
         {status?.freeTranslation && <p>Azure Translator F0 is available to all signed-in accounts.</p>}
+        {status?.freeSpeech && <p>Azure Speech F0 is available to all signed-in accounts.</p>}
       </div>
       {status?.isAdmin && <>
         <form className="paid-access-form" onSubmit={grant}>

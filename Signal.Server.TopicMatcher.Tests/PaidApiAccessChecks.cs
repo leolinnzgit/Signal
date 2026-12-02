@@ -222,6 +222,23 @@ internal static class PaidApiAccessChecks
                 throw new InvalidOperationException("The Speech SDK bypassed the access check.");
             }
             catch (HeadlineAudioUnavailableException error) when (error.Code == "access") { }
+
+            var freeSpeechAccess = new PaidApiAccess(
+                app.Services.GetRequiredService<IHttpContextAccessor>(),
+                app.Services.GetRequiredService<IServiceScopeFactory>(),
+                app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
+                app.Services.GetRequiredService<IOptions<AzureTranslatorOptions>>(),
+                Options.Create(new AzureSpeechOptions
+                {
+                    Provider = "Azure", Region = "eastus", Key = "valid-shaped-fake-test-key", FreeTier = true
+                }));
+            Check(freeSpeechAccess.IsFree(PaidApiFeature.RecordedAudio)
+                && freeSpeechAccess.IsFree(PaidApiFeature.VoiceTranscription),
+                "Free-tier Azure Speech should be marked as free.");
+            Check(await freeSpeechAccess.CanUseAsync(readerId, PaidApiFeature.RecordedAudio, default),
+                "A signed-in account should be allowed to use Free-tier Azure Speech.");
+            Check(!await freeSpeechAccess.CanUseAsync(null, PaidApiFeature.RecordedAudio, default),
+                "Anonymous callers must still be denied Free-tier Azure Speech.");
         }
         finally { await app.StopAsync(); }
     }

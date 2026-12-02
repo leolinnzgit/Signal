@@ -157,12 +157,33 @@ internal sealed class AzureSpeechSynthesizer(
         }
     }
 
-    public async Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken cancellationToken)
+    public Task<AzureSpeechBatch> SynthesizeAsync(string ssml, CancellationToken cancellationToken)
     {
         var settings = options.Value;
         settings.Validate();
-        await CheckQuotaAsync(ssml, cancellationToken);
-        var config = SpeechConfig.FromSubscription(settings.Key, settings.Region);
+        return SynthesizeWithReconnectAsync(async reconnect =>
+        {
+            await CheckQuotaAsync(ssml, cancellationToken);
+            var config = reconnect && clients is not null
+                ? SpeechConfig.FromAuthorizationToken(await RequestTokenAsync(clients, settings, cancellationToken), settings.Region)
+                : SpeechConfig.FromSubscription(settings.Key, settings.Region);
+            return await SynthesizeAttemptAsync(config, ssml, cancellationToken);
+        }, cancellationToken);
+    }
+
+    internal static async Task<AzureSpeechBatch> SynthesizeWithReconnectAsync(
+        Func<bool, Task<AzureSpeechBatch>> attempt, CancellationToken token)
+    {
+        try { return await attempt(false); }
+        catch (HeadlineAudioUnavailableException error) when (!token.IsCancellationRequested
+            && error.Code is "authentication" or "connection")
+        {
+            return await attempt(true);
+        }
+    }
+
+    private async Task<AzureSpeechBatch> SynthesizeAttemptAsync(SpeechConfig config, string ssml, CancellationToken cancellationToken)
+    {
         config.SetSpeechSynthesisOutputFormat(SpeechSynthesisOutputFormat.Raw16Khz16BitMonoPcm);
         // A null output collects PCM without playing anything on the IIS server.
         using var synth = new SpeechSynthesizer(config, null);

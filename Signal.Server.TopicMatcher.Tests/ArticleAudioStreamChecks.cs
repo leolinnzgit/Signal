@@ -10,6 +10,7 @@ internal static class ArticleAudioStreamChecks
     internal static async Task RunAsync()
     {
         await CheckReconnectAsync();
+        await CheckSynthesizeReconnectAsync();
         using var client = new HttpClient(new Voices());
         var options = Options.Create(new AzureSpeechOptions { Provider = "Azure", Key = "fake-speech-key-for-streaming-tests", Region = "eastus" });
         var azure = new AzureSpeechSynthesizer(options);
@@ -102,6 +103,33 @@ internal static class ArticleAudioStreamChecks
             catch (HeadlineAudioUnavailableException error) when (!recover && error.Code == code) { }
             Assert(attempts.SequenceEqual(shouldRetry ? [false, true] : [false]), $"Unexpected retry behavior for {code}.");
             Assert(audio.Count == (sentAudio || recover ? 1 : 0), "A reconnect lost or replayed audio bytes.");
+        }
+    }
+
+    private static async Task CheckSynthesizeReconnectAsync()
+    {
+        foreach (var (code, recover, shouldRetry) in new[]
+        {
+            ("authentication", true, true),
+            ("connection", true, true),
+            ("quota", false, false),
+            ("authentication", false, true)
+        })
+        {
+            var attempts = new List<bool>();
+            var expected = new AzureSpeechBatch([1, 2], new Dictionary<string, ulong>());
+            try
+            {
+                var batch = await AzureSpeechSynthesizer.SynthesizeWithReconnectAsync(reconnect =>
+                {
+                    attempts.Add(reconnect);
+                    if (!reconnect || !recover) throw new HeadlineAudioUnavailableException(code, "Test Speech failure");
+                    return Task.FromResult(expected);
+                }, CancellationToken.None);
+                Assert(recover && ReferenceEquals(batch, expected), "Batch synthesis retry did not return the recovered batch.");
+            }
+            catch (HeadlineAudioUnavailableException error) when (!recover && error.Code == code) { }
+            Assert(attempts.SequenceEqual(shouldRetry ? [false, true] : [false]), $"Unexpected batch synthesis retry behavior for {code}.");
         }
     }
 
