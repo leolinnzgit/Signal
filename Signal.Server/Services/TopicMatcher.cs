@@ -30,7 +30,33 @@ public static class TopicMatcher
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        return requiredTokens.Length > 0 && requiredTokens.All(textTokens.Contains);
+        if (requiredTokens.Length == 0) return false;
+
+        if (ContainsCjk(normalizedTopic))
+        {
+            if (normalizedText.Contains(normalizedTopic, StringComparison.Ordinal)) return true;
+            return requiredTokens.All(token => ContainsCjk(token)
+                ? normalizedText.Contains(token, StringComparison.Ordinal)
+                : textTokens.Contains(token));
+        }
+
+        return requiredTokens.All(textTokens.Contains);
+    }
+
+    internal static bool ContainsCjk(string value)
+    {
+        foreach (var ch in value)
+        {
+            if ((ch >= '\u3040' && ch <= '\u30FF')
+                || (ch >= '\u3400' && ch <= '\u4DBF')
+                || (ch >= '\u4E00' && ch <= '\u9FFF')
+                || (ch >= '\uF900' && ch <= '\uFAFF')
+                || (ch >= '\uAC00' && ch <= '\uD7AF'))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static string Normalize(string value) =>

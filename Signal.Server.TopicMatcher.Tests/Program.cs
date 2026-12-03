@@ -26,6 +26,7 @@ if (args.Contains("--paid-api-only"))
 await CortexNewsChecks.RunAsync();
 await BookmarkSearchChecks.RunAsync();
 if (args.Contains("--product-watch-only")) { await ProductWatchChecks.RunAsync(); return; }
+if (args.Contains("--shared-news-link-only")) { await SharedNewsLinkChecks.RunAsync(); return; }
 if (args.Contains("--news-api-only")) { await NewsApiKeyChecks.RunAsync(); return; }
 await NewsApiKeyChecks.RunAsync();
 await MarketAvailabilityChecks.RunAsync();
@@ -111,6 +112,7 @@ if (args.Contains("--article-reader-browser"))
     return;
 }
 await ArticleReaderChecks.RunAsync();
+await SharedNewsLinkChecks.RunAsync();
 await DocumentIntelligenceChecks.RunAsync();
 await OpenCoverageChecks.RunAsync();
 if (args.Contains("--article-reader-only")) return;

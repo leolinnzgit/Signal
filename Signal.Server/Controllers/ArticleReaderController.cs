@@ -2,6 +2,9 @@ using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
+using Signal.Server.Data;
+using Signal.Server.Models;
 using Signal.Server.Services;
 
 namespace Signal.Server.Controllers;
@@ -16,7 +19,8 @@ public sealed class ArticleReaderController(
     ILogger<ArticleReaderController> logger,
     OpenCoverageService? openCoverage = null,
     ICortexNewsSearch? cortexNews = null,
-    IBookmarkSearchService? bookmarkSearch = null) : ControllerBase
+    IBookmarkSearchService? bookmarkSearch = null,
+    SignalDbContext? database = null) : ControllerBase
 {
     [HttpGet("resolve")]
     public async Task<IActionResult> Resolve([FromQuery] string url, CancellationToken cancellationToken)
@@ -41,7 +45,10 @@ public sealed class ArticleReaderController(
     {
         try
         {
-            return Ok(await articleReader.ReadAsync(url, cancellationToken));
+            var result = await articleReader.ReadAsync(url, cancellationToken);
+            if (!result.Available && await TryLoadStoredFullTextAsync(url, cancellationToken) is { } storedResult)
+                return Ok(storedResult);
+            return Ok(result);
         }
         catch (ArgumentException exception)
         {
@@ -50,6 +57,8 @@ public sealed class ArticleReaderController(
         catch (InvalidOperationException exception)
         {
             logger.LogInformation(exception, "Article exceeded Signal Reader limits.");
+            if (await TryLoadStoredFullTextAsync(url, cancellationToken) is { } storedResult)
+                return Ok(storedResult);
             return Ok(new
             {
                 available = false,
@@ -59,12 +68,63 @@ public sealed class ArticleReaderController(
         catch (Exception exception)
         {
             logger.LogWarning(exception, "Signal Reader could not prepare {ArticleUrl}.", url);
+            if (await TryLoadStoredFullTextAsync(url, cancellationToken) is { } storedResult)
+                return Ok(storedResult);
             return Ok(new
             {
                 available = false,
                 reason = "The publisher blocked extraction or the article is temporarily unavailable.",
             });
         }
+    }
+
+    private async Task<ArticleReaderResult?> TryLoadStoredFullTextAsync(string url, CancellationToken cancellationToken)
+    {
+        var userId = User?.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (database is null || string.IsNullOrEmpty(userId)) return null;
+
+        var candidates = ArticleIdentity.GetUrlLookupCandidates(url);
+        StoredNewsArticle? stored = null;
+        if (candidates.Length > 0)
+        {
+            stored = await database.StoredNewsArticles
+                .AsNoTracking()
+                .Where(item => item.UserId == userId && item.FullText.Length >= 40 && candidates.Contains(item.Url))
+                .OrderByDescending(item => item.LastSeenAtUtc)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+        if (stored is null)
+        {
+            var storyKey = ArticleIdentity.GetStoryUrlKey(url);
+            if (storyKey.Length > 0)
+            {
+                var recent = await database.StoredNewsArticles
+                    .AsNoTracking()
+                    .Where(item => item.UserId == userId && item.FullText.Length >= 40)
+                    .OrderByDescending(item => item.LastSeenAtUtc)
+                    .Take(500)
+                    .ToListAsync(cancellationToken);
+                stored = recent.FirstOrDefault(item =>
+                    string.Equals(ArticleIdentity.GetStoryUrlKey(item.Url), storyKey, StringComparison.Ordinal));
+            }
+        }
+        if (stored is null || string.IsNullOrWhiteSpace(stored.FullText)) return null;
+
+        var paragraphs = stored.FullText
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(line => line.Length > 0)
+            .ToArray();
+        if (paragraphs.Length == 0) return null;
+
+        return new ArticleReaderResult(
+            true,
+            "",
+            new ReaderArticle(
+                stored.Url,
+                "",
+                stored.Source,
+                new DateTimeOffset(DateTime.SpecifyKind(stored.PublishedAtUtc, DateTimeKind.Utc)).ToString("o"),
+                paragraphs));
     }
 
     public sealed record MoreCoverageRequest(string? Url, string? Title, string? Summary, DateTimeOffset? PublishedAt);

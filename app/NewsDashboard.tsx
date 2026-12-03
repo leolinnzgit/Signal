@@ -63,6 +63,12 @@ import type { OfflinePackDownloadStatus } from "./DailyBriefingModal";
 const DailyBriefingModal = lazy(() => import("./DailyBriefingModal"));
 const SignalBotModal = lazy(() => import("./SignalBotModal"));
 const ProductWatchModal = lazy(() => import("./ProductWatchModal"));
+const AddNewsLinkModal = lazy(() => import("./AddNewsLinkModal"));
+import {
+  parseIncomingShareParams,
+  stripIncomingShareParams,
+  type ImportNewsLinkResponse,
+} from "./add-news-link";
 import ErrorBoundary from "./ErrorBoundary";
 import {
   buildDailyBriefing,
@@ -1033,7 +1039,7 @@ function mergeTopicBriefingArticles(
 }
 
 function providerPriority(provider: string) {
-  if (provider.startsWith("RSS / ")) return 0;
+  if (provider === "Shared link" || provider.startsWith("RSS / ")) return 0;
   if (provider === "GDELT") return 1;
   return 2;
 }
@@ -1412,6 +1418,8 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
   const [productWatchOpen, setProductWatchOpen] = useState(false);
   const [productWatchCount, setProductWatchCount] = useState(0);
   const closeProductWatch = useCallback(() => setProductWatchOpen(false), []);
+  const [addNewsLinkOpen, setAddNewsLinkOpen] = useState(false);
+  const [pendingShareInput, setPendingShareInput] = useState<{ input: string; titleHint: string } | null>(null);
   const [dailyCastOpen, setDailyCastOpen] = useState(false);
   const [sovereignRiskOpen, setSovereignRiskOpen] = useState(false);
   const [preMortemOpen, setPreMortemOpen] = useState(false);
@@ -2808,6 +2816,62 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
     }, 400);
     return () => window.clearTimeout(timeout);
   }, [preferences, ready, preferencesStore]);
+
+  const handleArticleImported = useCallback((result: ImportNewsLinkResponse) => {
+    const imported = result.article;
+    setArticles((current) => {
+      const existingIndex = current.findIndex((item) => item.url === imported.url);
+      if (existingIndex >= 0) {
+        const existing = current[existingIndex];
+        const updated: FollowedArticle = {
+          ...existing,
+          ...imported,
+          topics: Array.from(new Set([...existing.topics, ...imported.topics])),
+          providers: Array.from(new Set([...existing.providers, ...imported.providers])),
+          isBookmarked: imported.isBookmarked ?? existing.isBookmarked,
+          isRead: imported.isRead ?? existing.isRead,
+        };
+        const copy = [...current];
+        copy[existingIndex] = updated;
+        return copy;
+      }
+      return [imported, ...current];
+    });
+    setHistoryTotal(result.historyTotal);
+    setBookmarkTotal(result.bookmarkTotal);
+
+    let nextPrefs = latestPreferences.current;
+    if (result.addedTopics.length > 0) {
+      setPreferences((current) => {
+        const currentLower = new Set(current.topics.map((t) => t.toLowerCase()));
+        const additions = result.addedTopics.filter((t) => !currentLower.has(t.toLowerCase()));
+        if (additions.length === 0) return current;
+        const next = { ...current, topics: [...current.topics, ...additions] };
+        if (JSON.stringify(current) === lastSavedPreferences.current) {
+          lastSavedPreferences.current = JSON.stringify(next);
+        }
+        nextPrefs = next;
+        return next;
+      });
+    }
+
+    setNotice(`Added "${imported.title}" to ${imported.topics.join(", ")}.`);
+    if (refreshStore) {
+      void loadNews(nextPrefs, { quiet: true });
+    }
+  }, [loadNews, refreshStore]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const incoming = parseIncomingShareParams(window.location.search);
+    if (!incoming) return;
+    setPendingShareInput(incoming);
+    setAddNewsLinkOpen(true);
+    const cleaned = stripIncomingShareParams(window.location.href);
+    if (cleaned !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+      window.history.replaceState(null, "", cleaned);
+    }
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -4973,6 +5037,15 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
           </button>
           <button
             type="button"
+            className="add-news-link-trigger"
+            onClick={() => setAddNewsLinkOpen(true)}
+            title="Extract a news article from a share link and add it to a relevant topic"
+            aria-label="Add news from share link"
+          >
+            🔗 Add News
+          </button>
+          <button
+            type="button"
             className="news-map-trigger"
             onClick={() => earthquakes.openMap()}
             title="View news stories and disaster reports on the map"
@@ -5589,6 +5662,20 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
               </div>
             </div>
           </form>
+
+          <div className="trends-picker">
+            <button
+              type="button"
+              className="trends-picker-toggle"
+              onClick={() => setAddNewsLinkOpen(true)}
+            >
+              <span>
+                <strong>Add news from share link</strong>
+                <small>Extract a story URL &amp; match to a topic</small>
+              </span>
+              <span className="trends-picker-action">Add link</span>
+            </button>
+          </div>
 
           {preferencesStore && (
             <div className={trendsOpen ? "trends-picker open" : "trends-picker"}>
@@ -7786,6 +7873,34 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
               isOpen={productWatchOpen}
               onClose={closeProductWatch}
               onWatchCountChange={setProductWatchCount}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
+      {addNewsLinkOpen && (
+        <ErrorBoundary name="Add News from Share Link">
+          <Suspense fallback={null}>
+            <AddNewsLinkModal
+              isOpen={addNewsLinkOpen}
+              onClose={() => {
+                setAddNewsLinkOpen(false);
+                setPendingShareInput(null);
+              }}
+              followedTopics={preferences.topics}
+              initialShareInput={pendingShareInput?.input ?? ""}
+              initialTitleHint={pendingShareInput?.titleHint ?? ""}
+              onArticleImported={handleArticleImported}
+              onOpenArticle={(art) => {
+                setAddNewsLinkOpen(false);
+                setPendingShareInput(null);
+                openArticleReader(art, readerCloseButton.current ?? document.body);
+              }}
+              onViewTopic={(topic) => {
+                setAddNewsLinkOpen(false);
+                setPendingShareInput(null);
+                setFeedView("latest");
+                setSelectedTopic(topic);
+              }}
             />
           </Suspense>
         </ErrorBoundary>

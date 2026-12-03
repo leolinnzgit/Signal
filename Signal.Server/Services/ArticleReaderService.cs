@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -18,6 +19,21 @@ public sealed record ReaderArticle(
     IReadOnlyList<string> Paragraphs);
 
 public sealed record ArticleReaderResult(bool Available, string Reason, ReaderArticle? Article, bool Paywalled = false);
+
+public sealed record ArticleLinkExtraction(
+    string RequestedUrl,
+    string FinalUrl,
+    string Title,
+    string Source,
+    string Summary,
+    string ImageUrl,
+    DateTimeOffset? PublishedAt,
+    string Byline,
+    IReadOnlyList<string> Paragraphs,
+    IReadOnlyList<string> Keywords,
+    string Status,
+    string Reason,
+    bool Paywalled);
 
 public sealed class ArticleReaderService(
     HttpClient httpClient,
@@ -106,6 +122,171 @@ public sealed class ArticleReaderService(
             result.Available ? TimeSpan.FromMinutes(30) : TimeSpan.FromMinutes(5));
         if (storeSearchText) await StoreSearchTextAsync(value, result, cancellationToken);
         return result;
+    }
+
+    public async Task<ArticleLinkExtraction> ExtractArticleLinkAsync(
+        string value,
+        CancellationToken cancellationToken)
+    {
+        var initialUri = await ValidatePublicArticleUriAsync(value, cancellationToken);
+        var currentUri = cache.TryGetValue($"article-url:{initialUri.AbsoluteUri}", out string? resolvedUrl)
+            && !string.IsNullOrWhiteSpace(resolvedUrl)
+            ? await ValidatePublicArticleUriAsync(resolvedUrl, cancellationToken)
+            : initialUri;
+
+        ArticleLinkExtraction Blocked(Uri uri, string reason, bool paywalled = false) => new(
+            initialUri.AbsoluteUri,
+            uri.AbsoluteUri,
+            GetCachedPublicHeadline(uri.AbsoluteUri) ?? GetCachedPublicHeadline(initialUri.AbsoluteUri) ?? "",
+            FriendlyHostName(uri),
+            "",
+            "",
+            null,
+            "",
+            [],
+            [],
+            "blocked",
+            reason,
+            paywalled);
+
+        try
+        {
+            for (var redirectCount = 0; redirectCount <= MaximumRedirects; redirectCount++)
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+                ApplyBrowserHeaders(request);
+                using var response = await httpClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken);
+
+                if (IsRedirect(response.StatusCode))
+                {
+                    if (redirectCount == MaximumRedirects || response.Headers.Location is null)
+                        return Blocked(currentUri, "The publisher redirected this story too many times.");
+
+                    var redirectUri = response.Headers.Location.IsAbsoluteUri
+                        ? response.Headers.Location
+                        : new Uri(currentUri, response.Headers.Location);
+                    currentUri = await ValidatePublicArticleUriAsync(redirectUri.AbsoluteUri, cancellationToken);
+                    continue;
+                }
+
+                if (response.Headers.TryGetValues("cf-mitigated", out var mitigations)
+                    && mitigations.Any(headerValue => headerValue.Equals("challenge", StringComparison.OrdinalIgnoreCase)))
+                    return Blocked(currentUri, BotProtectionReason);
+
+                if (response.StatusCode == HttpStatusCode.Forbidden)
+                    return Blocked(currentUri, PublisherBlockedReason);
+
+                if (response.StatusCode is HttpStatusCode.PaymentRequired or HttpStatusCode.Unauthorized)
+                    return Blocked(currentUri, "This publisher requires a subscription or direct access.", paywalled: true);
+
+                if (!response.IsSuccessStatusCode)
+                    return Blocked(currentUri, "The publisher did not make this article available to Signal.");
+
+                var mediaType = response.Content.Headers.ContentType?.MediaType ?? "";
+                var looksLikePdf = mediaType.Contains("pdf", StringComparison.OrdinalIgnoreCase)
+                    || ((mediaType.Length == 0 || mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                        && currentUri.AbsolutePath.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase));
+                if (looksLikePdf)
+                {
+                    if (documentIntelligence is null || !documentIntelligence.Enabled)
+                        return Blocked(currentUri, "This link is a PDF document. Configure Azure AI Document Intelligence to extract PDFs automatically, or enter the details below.");
+
+                    if (response.Content.Headers.ContentLength > AzureDocumentIntelligenceService.MaximumPdfBytes)
+                        return Blocked(currentUri, "This PDF exceeds the 4 MB reader limit.");
+
+                    var pdfBytes = await ReadLimitedBytesAsync(response.Content, AzureDocumentIntelligenceService.MaximumPdfBytes, cancellationToken);
+                    if (!AzureDocumentIntelligenceService.IsPdfHeader(pdfBytes))
+                        return Blocked(currentUri, "This link did not return a valid PDF document.");
+
+                    var pdfResult = await documentIntelligence.ExtractPdfAsync(currentUri, pdfBytes, cancellationToken);
+                    if (pdfResult is { Available: true, Article.Paragraphs.Count: > 0 })
+                    {
+                        cache.Set($"article-reader:{initialUri.AbsoluteUri}", pdfResult, TimeSpan.FromMinutes(30));
+                        var pdfFileTitle = Path.GetFileNameWithoutExtension(currentUri.AbsolutePath.Split('/').LastOrDefault() ?? "")
+                            .Replace('-', ' ').Replace('_', ' ').Trim();
+                        var pdfSummary = BuildParagraphSummary(pdfResult.Article.Paragraphs);
+                        return new ArticleLinkExtraction(
+                            initialUri.AbsoluteUri,
+                            pdfResult.Article.FinalUrl,
+                            pdfFileTitle.Length > 0 ? pdfFileTitle : FriendlyHostName(currentUri),
+                            FirstNonEmpty(pdfResult.Article.SiteName, FriendlyHostName(currentUri)),
+                            pdfSummary,
+                            "",
+                            ParseArticleDate(pdfResult.Article.PublishedAt),
+                            pdfResult.Article.Byline,
+                            pdfResult.Article.Paragraphs,
+                            [],
+                            "extracted",
+                            "",
+                            false);
+                    }
+                    return Blocked(currentUri, pdfResult.Reason);
+                }
+
+                if (!mediaType.Contains("html", StringComparison.OrdinalIgnoreCase))
+                    return Blocked(currentUri, "This link is not a readable web article.");
+
+                if (response.Content.Headers.ContentLength > MaximumArticleBytes)
+                    return Blocked(currentUri, "This article is too large for Signal Reader.");
+
+                var html = await ReadLimitedHtmlAsync(response.Content, cancellationToken);
+                if (GoogleNewsArticleUrl.IsRedirectPage(currentUri))
+                {
+                    var publisherUri = await ResolveGoogleNewsAsync(currentUri, html, cancellationToken);
+                    if (publisherUri is null)
+                        return Blocked(currentUri, GoogleNewsResolutionReason);
+                    cache.Set($"article-url:{initialUri.AbsoluteUri}", publisherUri.AbsoluteUri, TimeSpan.FromHours(6));
+                    currentUri = publisherUri;
+                    continue;
+                }
+
+                var readerResult = ExtractArticle(html, currentUri);
+                var effectiveHtml = html;
+                var effectiveUri = currentUri;
+
+                if (!readerResult.Available && readerResult.Reason == InsufficientTextReason
+                    && StuffArticleApiUri(currentUri) is { } stuffApiUri)
+                {
+                    var stuffArticle = await ReadStuffArticleAsync(currentUri, stuffApiUri, cancellationToken);
+                    if (stuffArticle is not null) readerResult = stuffArticle;
+                }
+                if (!readerResult.Available && readerResult.Reason == InsufficientTextReason && pageRenderer is not null)
+                {
+                    var rendered = await pageRenderer.RenderAsync(currentUri, html, cancellationToken);
+                    if (rendered is not null)
+                    {
+                        effectiveHtml = rendered.Html;
+                        effectiveUri = rendered.Url;
+                        readerResult = ExtractArticle(rendered.Html, rendered.Url);
+                    }
+                }
+
+                if (readerResult.Available)
+                {
+                    cache.Set($"article-reader:{initialUri.AbsoluteUri}", readerResult, TimeSpan.FromMinutes(30));
+                }
+                else
+                {
+                    CachePublicHeadline(initialUri, effectiveUri, effectiveHtml);
+                }
+
+                return ExtractLinkMetadata(initialUri, effectiveUri, effectiveHtml, readerResult);
+            }
+
+            return Blocked(currentUri, "The publisher did not make this article available to Signal.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or InvalidOperationException or OperationCanceledException)
+        {
+            logger.LogDebug(exception, "Link extraction fell back to manual metadata for {ArticleUrl}.", currentUri);
+            return Blocked(currentUri, "Could not reach this publisher automatically. You can still enter the headline and add it to a topic.");
+        }
     }
 
     public string? GetCachedResolvedUrl(string value)
@@ -952,6 +1133,265 @@ public sealed class ArticleReaderService(
         catch (RegexMatchTimeoutException)
         {
             return "";
+        }
+    }
+
+    internal static ArticleLinkExtraction ExtractLinkMetadata(
+        Uri requestedUri,
+        Uri finalUri,
+        string html,
+        ArticleReaderResult readerResult)
+    {
+        var jsonLdTitle = "";
+        var jsonLdSource = "";
+        var jsonLdDescription = "";
+        var jsonLdImage = "";
+        var jsonLdPublishedAt = "";
+        var jsonLdKeywords = new List<string>();
+
+        try
+        {
+            foreach (Match match in JsonLdBlock.Matches(html))
+            {
+                var json = match.Groups[1].Value.Trim();
+                if (string.IsNullOrWhiteSpace(json)) continue;
+                try
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    VisitJson(doc.RootElement, el =>
+                    {
+                        if (!IsArticle(el)) return;
+                        jsonLdTitle = FirstNonEmpty(jsonLdTitle, CleanHeadline(JsonString(el, "headline")));
+                        if (string.IsNullOrWhiteSpace(jsonLdTitle))
+                            jsonLdTitle = CleanHeadline(JsonString(el, "name"));
+                        jsonLdSource = FirstNonEmpty(jsonLdSource, ReadPublisher(el));
+                        jsonLdDescription = FirstNonEmpty(jsonLdDescription, CleanPlainText(JsonString(el, "description")));
+                        jsonLdImage = FirstNonEmpty(jsonLdImage, ReadJsonImageUrl(el));
+                        jsonLdPublishedAt = FirstNonEmpty(jsonLdPublishedAt, FirstNonEmpty(JsonString(el, "datePublished"), JsonString(el, "dateCreated")));
+                        AddKeywordsFromJson(el, "keywords", jsonLdKeywords);
+                        AddKeywordsFromJson(el, "articleSection", jsonLdKeywords);
+                    });
+                }
+                catch (JsonException) { }
+            }
+        }
+        catch (RegexMatchTimeoutException) { }
+
+        var document = new HtmlParser().ParseDocument(html);
+        string Meta(string selector) =>
+            CleanPlainText(document.QuerySelector(selector)?.GetAttribute("content"));
+
+        var ogTitle = CleanHeadline(Meta("meta[property='og:title'], meta[name='og:title']"));
+        var twitterTitle = CleanHeadline(Meta("meta[name='twitter:title'], meta[property='twitter:title']"));
+        var h1Title = CleanHeadline(CleanPlainText(document.QuerySelector("article h1, main h1, h1")?.TextContent));
+        var docTitle = CleanHeadline(CleanPlainText(document.Title));
+
+        var title = FirstNonEmpty(
+            jsonLdTitle,
+            FirstNonEmpty(ogTitle, FirstNonEmpty(twitterTitle, FirstNonEmpty(h1Title, docTitle))));
+
+        var source = FirstNonEmpty(
+            jsonLdSource,
+            FirstNonEmpty(
+                Meta("meta[property='og:site_name'], meta[name='og:site_name']"),
+                FirstNonEmpty(
+                    Meta("meta[name='application-name']"),
+                    FirstNonEmpty(CleanPlainText(readerResult.Article?.SiteName), FriendlyHostName(finalUri)))));
+
+        var paragraphs = readerResult.Available && readerResult.Article is not null
+            ? readerResult.Article.Paragraphs
+            : [];
+
+        var summary = FirstNonEmpty(
+            Meta("meta[property='og:description'], meta[name='og:description']"),
+            FirstNonEmpty(
+                Meta("meta[name='description']"),
+                FirstNonEmpty(
+                    Meta("meta[name='twitter:description'], meta[property='twitter:description']"),
+                    FirstNonEmpty(jsonLdDescription, BuildParagraphSummary(paragraphs)))));
+        if (summary.Length > 500)
+            summary = TruncateCleanly(summary, 500);
+
+        var rawImage = FirstNonEmpty(
+            Meta("meta[property='og:image:secure_url'], meta[property='og:image'], meta[name='og:image']"),
+            FirstNonEmpty(
+                Meta("meta[name='twitter:image'], meta[property='twitter:image'], meta[name='twitter:image:src']"),
+                jsonLdImage));
+        var imageUrl = NormalizeLinkImageUrl(rawImage, finalUri);
+
+        var publishedAt = ParseArticleDate(
+            FirstNonEmpty(
+                readerResult.Article?.PublishedAt ?? "",
+                FirstNonEmpty(
+                    jsonLdPublishedAt,
+                    FirstNonEmpty(
+                        Meta("meta[property='article:published_time'], meta[name='article:published_time']"),
+                        FirstNonEmpty(
+                            Meta("meta[name='pubdate'], meta[name='publishdate'], meta[name='date'], meta[name='DC.date.issued']"),
+                            CleanPlainText(document.QuerySelector("time[datetime]")?.GetAttribute("datetime")))))));
+
+        var keywordList = new List<string>();
+        var seenKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddKeyword(string raw)
+        {
+            var cleaned = CleanPlainText(raw);
+            if (cleaned.Length is < 2 or > 60) return;
+            if (seenKeywords.Add(cleaned) && keywordList.Count < 15)
+                keywordList.Add(cleaned);
+        }
+
+        foreach (var kw in jsonLdKeywords) AddKeyword(kw);
+        foreach (var rawMeta in new[]
+        {
+            Meta("meta[name='keywords']"),
+            Meta("meta[property='article:section']"),
+        })
+        {
+            foreach (var part in rawMeta.Split([',', '、', '，', ';'], StringSplitOptions.RemoveEmptyEntries))
+                AddKeyword(part);
+        }
+        foreach (var tagEl in document.QuerySelectorAll("meta[property='article:tag']"))
+        {
+            var content = tagEl.GetAttribute("content");
+            if (!string.IsNullOrWhiteSpace(content)) AddKeyword(content);
+        }
+
+        var status = readerResult.Available && paragraphs.Count > 0
+            ? "extracted"
+            : title.Length > 0
+                ? "metadata_only"
+                : "blocked";
+
+        return new ArticleLinkExtraction(
+            requestedUri.AbsoluteUri,
+            finalUri.AbsoluteUri,
+            title,
+            source,
+            summary,
+            imageUrl,
+            publishedAt,
+            CleanPlainText(readerResult.Article?.Byline),
+            paragraphs,
+            keywordList,
+            status,
+            readerResult.Available ? "" : readerResult.Reason,
+            readerResult.Paywalled);
+    }
+
+    internal static string FriendlyHostName(Uri uri)
+    {
+        var host = uri.DnsSafeHost.ToLowerInvariant();
+        return host.StartsWith("www.", StringComparison.Ordinal) ? host[4..] : host;
+    }
+
+    private static string CleanPlainText(string? raw) =>
+        string.IsNullOrWhiteSpace(raw)
+            ? ""
+            : WhiteSpace.Replace(WebUtility.HtmlDecode(raw), " ").Trim();
+
+    private static string CleanHeadline(string? raw)
+    {
+        var cleaned = CleanPlainText(raw);
+        if (cleaned.Length == 0) return "";
+        if (cleaned.Equals("Attention Required! | Cloudflare", StringComparison.OrdinalIgnoreCase)
+            || cleaned.Equals("Just a moment...", StringComparison.OrdinalIgnoreCase)
+            || cleaned.Equals("Access Denied", StringComparison.OrdinalIgnoreCase))
+            return "";
+        foreach (var sep in new[] { " - ", " | ", " — ", " _ " })
+        {
+            var idx = cleaned.LastIndexOf(sep, StringComparison.Ordinal);
+            if (idx >= 12 && cleaned.Length - idx <= 35)
+            {
+                cleaned = cleaned[..idx].Trim();
+                break;
+            }
+        }
+        return cleaned;
+    }
+
+    private static string BuildParagraphSummary(IReadOnlyList<string> paragraphs)
+    {
+        if (paragraphs.Count == 0) return "";
+        var combined = paragraphs.Count == 1
+            ? paragraphs[0]
+            : $"{paragraphs[0]} {paragraphs[1]}";
+        return TruncateCleanly(combined, 360);
+    }
+
+    private static string TruncateCleanly(string text, int maxLength)
+    {
+        if (text.Length <= maxLength) return text;
+        var slice = text[..maxLength];
+        var lastSpace = slice.LastIndexOf(' ');
+        if (lastSpace >= maxLength / 2)
+            slice = slice[..lastSpace];
+        return slice.TrimEnd(' ', ',', '.', ';', ':') + "…";
+    }
+
+    private static string NormalizeLinkImageUrl(string raw, Uri baseUri)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var trimmed = raw.Trim();
+        if (!Uri.TryCreate(baseUri, trimmed, out var uri)) return "";
+        if (uri.Scheme != Uri.UriSchemeHttps || !string.IsNullOrEmpty(uri.UserInfo)) return "";
+        var result = uri.AbsoluteUri;
+        return result.Length <= 2048 ? result : "";
+    }
+
+    private static DateTimeOffset? ParseArticleDate(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (!DateTimeOffset.TryParse(
+                raw.Trim(),
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal,
+                out var parsed))
+            return null;
+        var utc = parsed.ToUniversalTime();
+        if (utc.Year < 2000 || utc > DateTimeOffset.UtcNow.AddDays(1)) return null;
+        return utc;
+    }
+
+    private static string ReadJsonImageUrl(JsonElement element)
+    {
+        if (!element.TryGetProperty("image", out var image)) return "";
+        if (image.ValueKind == JsonValueKind.String) return image.GetString()?.Trim() ?? "";
+        if (image.ValueKind == JsonValueKind.Object) return JsonString(image, "url");
+        if (image.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in image.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    return item.GetString()!.Trim();
+                if (item.ValueKind == JsonValueKind.Object)
+                {
+                    var url = JsonString(item, "url");
+                    if (!string.IsNullOrWhiteSpace(url)) return url;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static void AddKeywordsFromJson(JsonElement element, string propertyName, List<string> target)
+    {
+        if (!element.TryGetProperty(propertyName, out var prop)) return;
+        if (prop.ValueKind == JsonValueKind.String)
+        {
+            var raw = prop.GetString();
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                foreach (var part in raw.Split([',', '、', '，', ';'], StringSplitOptions.RemoveEmptyEntries))
+                    target.Add(part.Trim());
+            }
+        }
+        else if (prop.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in prop.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    target.Add(item.GetString()!.Trim());
+            }
         }
     }
 

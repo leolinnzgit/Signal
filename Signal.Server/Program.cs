@@ -307,6 +307,7 @@ builder.Services.AddHttpClient<ArticleReaderService>(client =>
 builder.Services.AddScoped<TripwireEvaluatorService>();
 builder.Services.AddScoped<TopicRefreshService>();
 builder.Services.AddScoped<OpenCoverageService>();
+builder.Services.AddScoped<SharedNewsImportService>();
 builder.Services.AddScoped<ApiKeyService>();
 builder.Services.Configure<MicrosoftFoundryOptions>(options =>
     MicrosoftFoundryOptions.BindConfiguration(options, builder.Configuration));

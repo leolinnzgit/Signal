@@ -19,6 +19,7 @@ public sealed class TopicRefreshService(
     NewsLocationService? newsLocations = null,
     PaidApiAccess? access = null)
 {
+    public const string SharedLinkProvider = "Shared link";
     private const int ProviderConcurrency = 8;
     private const int TopicsPerProviderBatch = 8;
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> UserLocks = new(StringComparer.Ordinal);
@@ -406,7 +407,7 @@ public sealed class TopicRefreshService(
     }
 
     private static int ProviderPriority(string provider) =>
-        provider.StartsWith("RSS / ", StringComparison.OrdinalIgnoreCase) ? 0
+        provider.Equals(SharedLinkProvider, StringComparison.OrdinalIgnoreCase) || provider.StartsWith("RSS / ", StringComparison.OrdinalIgnoreCase) ? 0
             : provider.Equals("GDELT", StringComparison.OrdinalIgnoreCase) ? 1
             : 2;
 
@@ -980,7 +981,7 @@ public sealed class TopicRefreshService(
     }
 
     private static bool ProviderEnabled(string provider, UserNewsPreferences preferences, bool hasRssFeeds) =>
-        (provider.Equals("Google News", StringComparison.OrdinalIgnoreCase) && preferences.GoogleEnabled)
+        provider.Equals(SharedLinkProvider, StringComparison.OrdinalIgnoreCase) || (provider.Equals("Google News", StringComparison.OrdinalIgnoreCase) && preferences.GoogleEnabled)
         || (provider.Equals("GDELT", StringComparison.OrdinalIgnoreCase) && preferences.GdeltEnabled)
         || (hasRssFeeds && provider.StartsWith("RSS /", StringComparison.OrdinalIgnoreCase));
 
