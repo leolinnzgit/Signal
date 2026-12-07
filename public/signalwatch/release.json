@@ -1,10 +1,10 @@
 ﻿{
     "playStorePublished":  false,
     "intendedTrack":  "internal testing",
-    "version":  "0.28.2",
+    "version":  "0.28.3",
     "file":  "SignalWatch-release.apk",
-    "publishedAtUtc":  "2026-12-02T20:12:22.7070877Z",
+    "publishedAtUtc":  "2026-12-07T18:19:24.2683793Z",
     "build":  "release",
-    "versionCode":  47,
-    "sha256":  "ac11beb0d7802bd551d4ce6c6fbb6b06402ce7bff0c988a30775f7e8c7810d56"
+    "versionCode":  48,
+    "sha256":  "fbeec50d0415328d2a7411147de670789a0cacc3f50eadbe4f4649c6618c14f9"
 }
