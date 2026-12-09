@@ -26,6 +26,10 @@ html[data-season="christmas"] {
   --provider: #216049; --shimmer-middle: #dce8dc; --season-glow: #d4a13926;
   --christmas-wire: #315b4f50;
   --christmas-gold: #a66b12;
+  --christmas-snow: #8fb0c2a6;
+  --christmas-drift: #ffffffe6;
+  --christmas-pine: color-mix(in srgb, #216049 24%, transparent);
+  --christmas-stripe-light: #fbfcf5;
   --season-edition-color: var(--sage);
 }
 html[data-season="christmas"][data-theme="dark"] {
@@ -38,6 +42,10 @@ html[data-season="christmas"][data-theme="dark"] {
   --season-glow: #e4b75824;
   --christmas-wire: #b3cbb057;
   --christmas-gold: #f5d38c;
+  --christmas-snow: #f4fbf8b3;
+  --christmas-drift: #dbe9e2d9;
+  --christmas-pine: color-mix(in srgb, #97dbb7 16%, transparent);
+  --christmas-stripe-light: #f4ebe0;
 }
 html[data-season="christmas"] .brand-mark[data-brand-season="christmas"] { display: block; }
 html[data-season="christmas"] .seasonal-edition [data-brand-season="christmas"] { display: inline; }
@@ -122,4 +130,103 @@ html[data-season="christmas"] .hero.compact::before {
 
 html[data-season="christmas"] .seasonal-edition [data-brand-season="christmas"] > span:first-child {
   color: var(--christmas-gold);
+}
+
+/* Holly sprig closes the edition badge. */
+html[data-season="christmas"] .seasonal-edition [data-brand-season="christmas"]::after {
+  content: "";
+  display: inline-block;
+  width: 1.8em;
+  height: 1.2em;
+  margin-left: 0.4em;
+  vertical-align: -0.25em;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 16'%3E%3Cpath d='M1 13C2 7 7 5 12 9C9 13 5 15 1 13Z' fill='%232f7a5a'/%3E%3Cpath d='M23 13C22 7 17 5 12 9C15 13 19 15 23 13Z' fill='%23246249'/%3E%3Ccircle cx='12' cy='6.6' r='2.2' fill='%23d0434f'/%3E%3Ccircle cx='9.8' cy='9.4' r='2.2' fill='%23b8323f'/%3E%3Ccircle cx='14.2' cy='9.4' r='2.2' fill='%23c43c4e'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* Candy-cane trim under the sticky header. */
+html[data-season="christmas"] .site-header::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  pointer-events: none;
+  background: repeating-linear-gradient(-45deg, #c43c4e 0 6px, var(--christmas-stripe-light) 6px 12px);
+  opacity: 0.85;
+}
+
+/* Pine tree line and snowdrift along the foot of the sign-in panel, behind its text. */
+html[data-season="christmas"] .auth-intro { isolation: isolate; }
+html[data-season="christmas"] .auth-intro::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  z-index: -1;
+  height: 46px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse 50% 100% at 50% 100%, var(--christmas-drift) 97%, transparent 100%),
+    linear-gradient(var(--christmas-drift), var(--christmas-drift)),
+    conic-gradient(from 160deg at 50% 0, var(--christmas-pine) 0 40deg, transparent 40deg),
+    conic-gradient(from 162deg at 50% 0, var(--christmas-pine) 0 36deg, transparent 36deg);
+  background-size: 132px 14px, 100% 6px, 34px 36px, 52px 24px;
+  background-position: left bottom, left bottom, 6px calc(100% - 4px), 23px calc(100% - 4px);
+  background-repeat: repeat-x;
+}
+
+/* Snow settled on top of the dashboard footer. */
+html[data-season="christmas"] footer { position: relative; }
+html[data-season="christmas"] footer::before {
+  content: "";
+  position: absolute;
+  inset: -6px 0 auto;
+  height: 12px;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse 50% 100% at 50% 100%, #eef5f1 96%, transparent 100%),
+    linear-gradient(#eef5f1, #eef5f1);
+  background-size: 46px 8px, 100% 5px;
+  background-position: left top, left bottom;
+  background-repeat: repeat-x, no-repeat;
+  filter: drop-shadow(0 1px 1px #0b1f1a40);
+}
+
+/* Light, sparse snowfall that never intercepts clicks; it drifts beneath the sticky header. */
+html[data-season="christmas"] body::after {
+  content: "";
+  position: fixed;
+  inset: -480px 0 0;
+  z-index: 31;
+  pointer-events: none;
+  background-image:
+    radial-gradient(circle at 24px 40px, var(--christmas-snow) 1.6px, transparent 2.6px),
+    radial-gradient(circle at 92px 128px, var(--christmas-snow) 1px, transparent 2px),
+    radial-gradient(circle at 168px 64px, var(--christmas-snow) 2px, transparent 3px),
+    radial-gradient(circle at 250px 190px, var(--christmas-snow) 1.2px, transparent 2.2px),
+    radial-gradient(circle at 54px 262px, var(--christmas-snow) 2px, transparent 3px),
+    radial-gradient(circle at 136px 318px, var(--christmas-snow) 1.2px, transparent 2.2px),
+    radial-gradient(circle at 214px 372px, var(--christmas-snow) 1.6px, transparent 2.6px),
+    radial-gradient(circle at 286px 446px, var(--christmas-snow) 1px, transparent 2px),
+    radial-gradient(circle at 18px 420px, var(--christmas-snow) 1.2px, transparent 2.2px);
+  background-size: 300px 480px;
+  animation: christmas-snowfall 42s linear infinite;
+  will-change: transform;
+}
+
+@keyframes christmas-snowfall {
+  to { transform: translateY(480px); }
+}
+
+@keyframes christmas-twinkle {
+  from { opacity: 0.7; filter: saturate(0.85); }
+  to { opacity: 1; filter: saturate(1.25) drop-shadow(0 0 3px #f7d98f99); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-season="christmas"] :is(.auth-intro, .hero)::before {
+    animation: christmas-twinkle 2.6s ease-in-out infinite alternate;
+  }
+}
+
+@media (prefers-reduced-motion: reduce), print {
+  html[data-season="christmas"] body::after { display: none; }
 }

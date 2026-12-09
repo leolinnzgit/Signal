@@ -43,9 +43,22 @@ try{
     return strand.backgroundImage.startsWith('radial-gradient(') && strand.pointerEvents === 'none';
    });
    assert.equal(festiveStrand, season === 'christmas', 'Christmas light strand follows the active season');
+   const snowfall = await page.evaluate(() => {
+    const snow = getComputedStyle(document.body, '::after');
+    return snow.content !== 'none' && snow.position === 'fixed' && snow.pointerEvents === 'none' && snow.animationName === 'christmas-snowfall';
+   });
+   assert.equal(snowfall, season === 'christmas', 'Snowfall follows the active season and never intercepts clicks');
+   const decoration = await page.locator(loggedIn ? '.site-header' : '.auth-intro').evaluate(el => getComputedStyle(el, '::after').backgroundImage);
+   assert.equal(decoration.includes(loggedIn ? 'repeating-linear-gradient(' : 'conic-gradient('), season === 'christmas', loggedIn ? 'Candy-cane header trim' : 'Pine tree line');
+   if (loggedIn) {
+    const footerSnow = await page.locator('footer').last().evaluate(el => getComputedStyle(el, '::before').backgroundImage.startsWith('radial-gradient('));
+    assert.equal(footerSnow, season === 'christmas', 'Footer snow cap follows the active season');
+   }
    if (!loggedIn && season === 'christmas') {
     const badgeColor = await page.locator('.seasonal-edition').evaluate(el => getComputedStyle(el).color);
     assert.equal(badgeColor, theme === 'light' ? 'rgb(156, 61, 75)' : 'rgb(243, 183, 183)');
+    const holly = await page.locator('.seasonal-edition [data-brand-season="christmas"]').evaluate(el => getComputedStyle(el, '::after').backgroundImage.includes('svg'));
+    assert.equal(holly, true, 'Holly sprig decorates the Christmas edition badge');
    }
    await page.screenshot({path:`work/seasonal/screenshots/${season}-${loggedIn?'dashboard':'login'}-${theme}-${width}.png`,fullPage:true});
   }
@@ -60,6 +73,8 @@ try{
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
    const festiveLights = await page.locator('.watch-area').evaluate(el => getComputedStyle(el).backgroundImage.includes('at 23% 15%'));
    assert.equal(festiveLights, season === 'christmas', 'Watch preview lights follow the selected season');
+   const watchSnow = await page.locator('.watch-area').evaluate(el => getComputedStyle(el).backgroundImage.includes('at 34% 9%'));
+   assert.equal(watchSnow, season === 'christmas', 'Watch preview snowflakes follow the selected season');
    await page.getByRole('button',{name:'Preview disaster warning',exact:true}).click();assert.equal(await page.locator('.urgent-warning .chip').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(179, 38, 30)');
    await page.getByRole('button',{name:'Acknowledge',exact:true}).click();await page.screenshot({path:`work/seasonal/screenshots/${season}-watch-${width}.png`,fullPage:true});
   }

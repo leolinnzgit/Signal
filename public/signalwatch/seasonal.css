@@ -14,6 +14,12 @@ html[data-season="christmas"] {
     radial-gradient(circle at 86% 28%, #ffdf92 1px, #efb75760 3px, transparent 10px),
     radial-gradient(circle at 19% 77%, #f6a5a1 2px, #e46c765c 4px, transparent 12px),
     radial-gradient(circle at 80% 83%, #ffdf92 2px, #efb75760 4px, transparent 13px),
+    radial-gradient(circle at 34% 9%, #f4fbf8cc 1.5px, transparent 2.5px),
+    radial-gradient(circle at 62% 6%, #f4fbf8b3 1px, transparent 2px),
+    radial-gradient(circle at 92% 46%, #f4fbf8cc 1.5px, transparent 2.5px),
+    radial-gradient(circle at 8% 52%, #f4fbf8b3 1px, transparent 2px),
+    radial-gradient(circle at 42% 92%, #f4fbf8cc 1.5px, transparent 2.5px),
+    radial-gradient(circle at 66% 95%, #f4fbf8b3 1px, transparent 2px),
     radial-gradient(ellipse at 26% 20%, #edbd4f23, transparent 48%),
     radial-gradient(ellipse at 76% 78%, var(--season-glow), transparent 52%);
 }
