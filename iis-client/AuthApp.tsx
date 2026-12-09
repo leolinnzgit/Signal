@@ -1,5 +1,5 @@
 import SeasonalBrand, { SeasonalEdition } from "../app/SeasonalBrand";
-import { ChangeEvent, FormEvent, useEffect, useId, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, Fragment, KeyboardEvent, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { updateInstalledAppBadge } from "../app/app-badge";
 import { prepareProfilePhoto } from "../app/profile-photo";
 import { preparedAudioCache } from "../app/headline-audio";
@@ -727,6 +727,50 @@ function formatPresence(user: SocialUser) {
   return `Last seen ${formatSocialTime(user.lastSeenAt)}`;
 }
 
+function formatMessageClockTime(value: string) {
+  return new Date(value).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+function formatMessageFullDateTime(value: string) {
+  return new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+function isSameCalendarDay(a: string, b: string) {
+  const first = new Date(a);
+  const second = new Date(b);
+  return first.getFullYear() === second.getFullYear()
+    && first.getMonth() === second.getMonth()
+    && first.getDate() === second.getDate();
+}
+
+function formatMessageDayLabel(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  if (isSameCalendarDay(value, today.toISOString())) return "Today";
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  if (isSameCalendarDay(value, yesterday.toISOString())) return "Yesterday";
+  return date.toLocaleDateString(undefined, {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: date.getFullYear() === today.getFullYear() ? undefined : "numeric",
+  });
+}
+
+function isMessageGrouped(prev: DirectMessage | undefined, next: DirectMessage | undefined) {
+  if (!prev || !next) return false;
+  if (prev.isMine !== next.isMine) return false;
+  if (!isSameCalendarDay(prev.createdAt, next.createdAt)) return false;
+  return Math.abs(new Date(next.createdAt).getTime() - new Date(prev.createdAt).getTime()) <= 5 * 60_000;
+}
+
+function isEmojiOnlyMessage(body: string) {
+  const trimmed = body.trim();
+  if (!trimmed || [...trimmed].length > 12) return false;
+  if (!/\p{Extended_Pictographic}/u.test(trimmed)) return false;
+  return trimmed.replace(/[\p{Extended_Pictographic}\u200D\uFE0E\uFE0F\p{Emoji_Modifier}\s]/gu, "") === "";
+}
+
 function SocialAvatar({
   user,
   showInitial = true,
@@ -943,8 +987,56 @@ function CommunityPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
+  const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
   const messageInput = useRef<HTMLTextAreaElement | null>(null);
+  const messageThreadRef = useRef<HTMLDivElement | null>(null);
+  const emojiPickerContainerRef = useRef<HTMLDivElement | null>(null);
   const latestConversationMessageId = useRef(0);
+  const shouldScrollToBottomRef = useRef(false);
+  const isNearBottomRef = useRef(true);
+  const pendingPrependScrollRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+
+  function scrollToLatest(behavior: ScrollBehavior = "auto") {
+    const el = messageThreadRef.current;
+    if (!el) return;
+    if (behavior === "smooth" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    isNearBottomRef.current = true;
+    setShowJumpToLatest(false);
+    setUnseenWhileScrolledUp(0);
+    window.requestAnimationFrame(() => {
+      if (messageThreadRef.current && isNearBottomRef.current) {
+        messageThreadRef.current.scrollTop = messageThreadRef.current.scrollHeight;
+      }
+    });
+  }
+
+  function handleThreadScroll() {
+    const el = messageThreadRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = distanceFromBottom <= 100;
+    isNearBottomRef.current = near;
+    setShowJumpToLatest(!near && el.scrollHeight > el.clientHeight + 80);
+    if (near) setUnseenWhileScrolledUp(0);
+  }
+
+  function openConversation(friend: FriendSummary) {
+    setEmojiPickerOpen(false);
+    setConversationMinimized(false);
+    setShowJumpToLatest(false);
+    setUnseenWhileScrolledUp(0);
+    setError("");
+    isNearBottomRef.current = true;
+    shouldScrollToBottomRef.current = true;
+    pendingPrependScrollRef.current = null;
+    if (selectedFriend?.user.userId !== friend.user.userId) setMessages([]);
+    setSelectedFriend(friend);
+  }
 
   async function loadOverview(showLoading = false) {
     if (showLoading) setLoading(true);
@@ -988,15 +1080,30 @@ function CommunityPanel({
 
   async function loadMessages(friend: FriendSummary, beforeId?: number, quiet = false) {
     if (!quiet) setConversationLoading(true);
+    if (beforeId) {
+      const el = messageThreadRef.current;
+      pendingPrependScrollRef.current = el ? { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop } : null;
+    }
     try {
       const params = new URLSearchParams({ friendUserId: friend.user.userId, limit: "50" });
       if (beforeId) params.set("beforeId", String(beforeId));
       const page = await getJson<MessagePage>(`/api/social/messages?${params.toString()}`);
       if (!beforeId) {
+        const prevLatestId = latestConversationMessageId.current;
         const newestId = page.messages.at(-1)?.id ?? 0;
-        if (quiet && latestConversationMessageId.current > 0
-          && page.messages.some((message) => message.id > latestConversationMessageId.current && !message.isMine)) {
-          playMessageTone();
+        if (quiet && prevLatestId > 0) {
+          const newIncoming = page.messages.filter((message) => message.id > prevLatestId);
+          if (newIncoming.some((message) => !message.isMine)) playMessageTone();
+          if (newIncoming.length > 0) {
+            if (isNearBottomRef.current) {
+              shouldScrollToBottomRef.current = true;
+            } else {
+              setUnseenWhileScrolledUp((count) => count + newIncoming.length);
+              setShowJumpToLatest(true);
+            }
+          }
+        } else if (!quiet) {
+          shouldScrollToBottomRef.current = true;
         }
         latestConversationMessageId.current = newestId;
       }
@@ -1018,6 +1125,7 @@ function CommunityPanel({
         onUnreadChange(Math.max(0, (overview?.unreadMessages ?? 0) - friend.user.unreadMessages));
       }
     } catch (caught) {
+      if (beforeId) pendingPrependScrollRef.current = null;
       if (!quiet) setError(caught instanceof Error ? caught.message : "Messages could not be loaded.");
     } finally {
       if (!quiet) setConversationLoading(false);
@@ -1027,10 +1135,60 @@ function CommunityPanel({
   useEffect(() => {
     if (!selectedFriend || conversationMinimized) return;
     latestConversationMessageId.current = 0;
+    shouldScrollToBottomRef.current = true;
     void loadMessages(selectedFriend);
     const interval = window.setInterval(() => void loadMessages(selectedFriend, undefined, true), 8_000);
     return () => window.clearInterval(interval);
   }, [selectedFriend?.user.userId, conversationMinimized]);
+
+  useLayoutEffect(() => {
+    if (!selectedFriend || conversationMinimized) return;
+    const el = messageThreadRef.current;
+    if (!el) return;
+    if (pendingPrependScrollRef.current) {
+      const { scrollHeight, scrollTop } = pendingPrependScrollRef.current;
+      pendingPrependScrollRef.current = null;
+      el.scrollTop = scrollTop + (el.scrollHeight - scrollHeight);
+      return;
+    }
+    if (shouldScrollToBottomRef.current) {
+      shouldScrollToBottomRef.current = false;
+      scrollToLatest("auto");
+    }
+  }, [messages, selectedFriend?.user.userId, conversationMinimized]);
+
+  useEffect(() => {
+    if (!selectedFriend || conversationMinimized) return;
+    const input = messageInput.current;
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 112)}px`;
+  }, [messageBody, selectedFriend?.user.userId, conversationMinimized]);
+
+  useEffect(() => {
+    if (!selectedFriend || conversationMinimized) return;
+    if (window.matchMedia("(pointer: fine)").matches) {
+      window.requestAnimationFrame(() => messageInput.current?.focus());
+    }
+  }, [selectedFriend?.user.userId, conversationMinimized]);
+
+  useEffect(() => {
+    if (!emojiPickerOpen) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (emojiPickerContainerRef.current && !emojiPickerContainerRef.current.contains(event.target as Node)) {
+        setEmojiPickerOpen(false);
+      }
+    }
+    function handleKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") setEmojiPickerOpen(false);
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [emojiPickerOpen]);
 
   async function search(event: FormEvent) {
     event.preventDefault();
@@ -1089,22 +1247,41 @@ function CommunityPanel({
     } finally { setBusy(false); }
   }
 
-  async function sendMessage(event: FormEvent) {
-    event.preventDefault();
-    if (!selectedFriend || !messageBody.trim()) return;
+  async function submitMessage() {
+    if (!selectedFriend || busy || !messageBody.trim()) return;
     setBusy(true); setError("");
     try {
       const message = await postJson<DirectMessage>("/api/social/messages", {
         recipientUserId: selectedFriend.user.userId,
         body: messageBody,
       });
+      shouldScrollToBottomRef.current = true;
+      isNearBottomRef.current = true;
       setMessages((current) => [...current, message]);
       latestConversationMessageId.current = Math.max(latestConversationMessageId.current, message.id);
       setMessageBody("");
       setEmojiPickerOpen(false);
+      if (window.matchMedia("(pointer: fine)").matches) {
+        window.requestAnimationFrame(() => messageInput.current?.focus());
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Your message could not be sent.");
     } finally { setBusy(false); }
+  }
+
+  async function sendMessage(event: FormEvent) {
+    event.preventDefault();
+    await submitMessage();
+  }
+
+  function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      void submitMessage();
+    } else if (event.key === "Escape" && emojiPickerOpen) {
+      event.preventDefault();
+      setEmojiPickerOpen(false);
+    }
   }
 
   function insertEmoji(emoji: string) {
@@ -1135,7 +1312,13 @@ function CommunityPanel({
         <button
           type="button"
           className="conversation-minimized-button"
-          onClick={() => setConversationMinimized(false)}
+          onClick={() => {
+            isNearBottomRef.current = true;
+            shouldScrollToBottomRef.current = true;
+            setShowJumpToLatest(false);
+            setUnseenWhileScrolledUp(0);
+            setConversationMinimized(false);
+          }}
           aria-label={`Restore conversation with ${activeFriend.user.name}`}
           title={`Open conversation with ${activeFriend.user.name}`}
         >
@@ -1147,16 +1330,35 @@ function CommunityPanel({
         </button>
       ) : (
       <section className="community-panel" role="dialog" aria-modal="true" aria-labelledby="community-title">
-        <header className="social-panel-header">
-          <div>
-            <p className="eyebrow">Signal community</p>
-            <h2 id="community-title">{selectedFriend ? selectedFriend.user.name : "Friends & messages"}</h2>
-            {activeFriend && (
-              <small className={activeFriend.user.isOnline ? "conversation-presence online" : "conversation-presence"}>
-                <i aria-hidden="true" />{formatPresence(activeFriend.user)}
-              </small>
-            )}
-          </div>
+        <header className={activeFriend ? "social-panel-header conversation-header" : "social-panel-header"}>
+          {activeFriend ? (
+            <div className="conversation-header-identity">
+              <button
+                className="conversation-back"
+                type="button"
+                onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(false); setShowJumpToLatest(false); setUnseenWhileScrolledUp(0); setSelectedFriend(null); setMessages([]); }}
+                aria-label="All friends"
+                title="All friends"
+              >
+                ←
+              </button>
+              <span className="social-avatar-wrap">
+                <SocialAvatar user={activeFriend.user} />
+                {activeFriend.user.isOnline && <span className="social-presence-dot online" aria-hidden="true" />}
+              </span>
+              <div className="conversation-header-copy">
+                <h2 id="community-title">{activeFriend.user.name}</h2>
+                <small className={activeFriend.user.isOnline ? "conversation-presence online" : "conversation-presence"}>
+                  <i aria-hidden="true" />{formatPresence(activeFriend.user)}
+                </small>
+              </div>
+            </div>
+          ) : (
+            <div>
+              <p className="eyebrow">Signal community</p>
+              <h2 id="community-title">Friends & messages</h2>
+            </div>
+          )}
           <div className="social-panel-controls">
             {selectedFriend && (
               <button className="social-minimize" type="button" onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(true); }} aria-label="Minimize conversation" title="Minimize conversation">−</button>
@@ -1166,40 +1368,97 @@ function CommunityPanel({
         </header>
         {selectedFriend ? (
           <div className="conversation-view">
-            <button className="conversation-back" type="button" onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(false); setSelectedFriend(null); setMessages([]); }}>← All friends</button>
             {error && <p className="social-error" role="alert">{error}</p>}
-            {messagesHaveMore && messages.length > 0 && (
-              <button className="social-load-more" type="button" disabled={conversationLoading} onClick={() => void loadMessages(selectedFriend, messages[0].id)}>
-                {conversationLoading ? "Loading…" : "Load earlier messages"}
+            <div className="message-thread" ref={messageThreadRef} onScroll={handleThreadScroll}>
+              {messagesHaveMore && messages.length > 0 && (
+                <button className="social-load-more message-load-earlier" type="button" disabled={conversationLoading} onClick={() => void loadMessages(selectedFriend, messages[0].id)}>
+                  {conversationLoading ? "Loading earlier…" : "Load earlier messages"}
+                </button>
+              )}
+              <ol className="message-list" aria-live="polite">
+                {conversationLoading && messages.length === 0 ? (
+                  <li className="social-empty message-empty-state">Loading conversation…</li>
+                ) : messages.length === 0 ? (
+                  <li className="social-empty message-empty-state">
+                    <strong>Say hello to {selectedFriend.user.name}</strong>
+                    <span>Your direct messages appear here.</span>
+                  </li>
+                ) : messages.map((message, index) => {
+                  const prev = messages[index - 1];
+                  const next = messages[index + 1];
+                  const showDayDivider = !prev || !isSameCalendarDay(prev.createdAt, message.createdAt);
+                  const groupedPrev = !showDayDivider && isMessageGrouped(prev, message);
+                  const groupedNext = Boolean(next && isSameCalendarDay(message.createdAt, next.createdAt) && isMessageGrouped(message, next));
+                  const emojiOnly = !message.sharedArticle && isEmojiOnlyMessage(message.body);
+                  const itemClasses = [
+                    message.isMine ? "mine" : "theirs",
+                    groupedPrev ? "grouped-prev" : "",
+                    groupedNext ? "grouped-next" : "",
+                    emojiOnly ? "emoji-only" : "",
+                  ].filter(Boolean).join(" ");
+
+                  return (
+                    <Fragment key={message.id}>
+                      {showDayDivider && (
+                        <li className="message-date-divider" role="separator">
+                          <span>{formatMessageDayLabel(message.createdAt)}</span>
+                        </li>
+                      )}
+                      <li className={itemClasses}>
+                        {!message.isMine && (
+                          <span className={`message-sender-avatar${groupedNext ? " spacer" : ""}`} aria-hidden="true">
+                            {!groupedNext && activeFriend && <SocialAvatar user={activeFriend.user} />}
+                          </span>
+                        )}
+                        <div className="message-bubble">
+                          {message.body && <p>{message.body}</p>}
+                          {message.sharedArticle && (
+                            <a
+                              className="message-shared-story"
+                              href={message.sharedArticle.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              <small>{message.sharedArticle.source || "Shared story"}</small>
+                              <strong>{message.sharedArticle.title}</strong>
+                              <span>Open original <span aria-hidden="true">&#8599;</span></span>
+                            </a>
+                          )}
+                          <div className="message-meta">
+                            <time dateTime={message.createdAt} title={formatMessageFullDateTime(message.createdAt)}>
+                              {formatMessageClockTime(message.createdAt)}
+                            </time>
+                            {message.isMine && (
+                              <span
+                                className={message.readAt ? "message-receipt read" : "message-receipt"}
+                                aria-label={message.readAt ? "Read" : "Sent"}
+                                title={message.readAt ? `Read ${formatSocialTime(message.readAt)}` : "Sent"}
+                              >
+                                {message.readAt ? "✓✓" : "✓"}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </li>
+                    </Fragment>
+                  );
+                })}
+              </ol>
+            </div>
+            {showJumpToLatest && (
+              <button
+                type="button"
+                className={unseenWhileScrolledUp > 0 ? "message-jump-latest has-unseen" : "message-jump-latest"}
+                onClick={() => scrollToLatest("smooth")}
+                aria-label="Scroll to latest message"
+              >
+                {unseenWhileScrolledUp > 0
+                  ? `${unseenWhileScrolledUp} new ${unseenWhileScrolledUp === 1 ? "message" : "messages"} ↓`
+                  : "Latest ↓"}
               </button>
             )}
-            <ol className="message-list" aria-live="polite">
-              {conversationLoading && messages.length === 0 ? (
-                <li className="social-empty">Loading messages…</li>
-              ) : messages.length === 0 ? (
-                <li className="social-empty">No messages yet. Say hello.</li>
-              ) : messages.map((message) => (
-                <li key={message.id} className={message.isMine ? "mine" : "theirs"}>
-                  <p>{message.body}</p>
-                  {message.sharedArticle && (
-                    <a
-                      className="message-shared-story"
-                      href={message.sharedArticle.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      <small>{message.sharedArticle.source || "Shared story"}</small>
-                      <strong>{message.sharedArticle.title}</strong>
-                      <span>Open original <span aria-hidden="true">&#8599;</span></span>
-                    </a>
-                  )}
-                  <time dateTime={message.createdAt}>{formatSocialTime(message.createdAt)}</time>
-                </li>
-              ))}
-            </ol>
             <form className="message-composer" onSubmit={sendMessage}>
-              <textarea ref={messageInput} value={messageBody} onChange={(event) => setMessageBody(event.target.value)} placeholder={`Message ${selectedFriend.user.name}…`} maxLength={2000} rows={3} aria-label={`Message ${selectedFriend.user.name}`} />
-              <div className="message-emoji-row">
+              <div className="message-composer-box" ref={emojiPickerContainerRef}>
                 <button
                   type="button"
                   className="message-emoji-trigger"
@@ -1217,8 +1476,35 @@ function CommunityPanel({
                     ))}
                   </div>
                 )}
+                <textarea
+                  ref={messageInput}
+                  value={messageBody}
+                  onChange={(event) => setMessageBody(event.target.value)}
+                  onKeyDown={handleComposerKeyDown}
+                  placeholder={`Message ${selectedFriend.user.name}…`}
+                  maxLength={2000}
+                  rows={1}
+                  aria-label={`Message ${selectedFriend.user.name}`}
+                />
+                <button
+                  type="submit"
+                  className="message-send-button"
+                  disabled={busy || !messageBody.trim()}
+                  aria-label={busy ? "Sending…" : "Send"}
+                  title="Send (Enter)"
+                >
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M10 15.5V4.5" />
+                    <path d="M5 9.5L10 4.5L15 9.5" />
+                  </svg>
+                </button>
               </div>
-              <div className="message-composer-footer"><span>{messageBody.length}/2000</span><button type="submit" disabled={busy || !messageBody.trim()}>{busy ? "Sending…" : "Send"}</button></div>
+              {messageBody.length > 0 && (
+                <div className="message-composer-meta">
+                  <span>Enter to send · Shift+Enter for new line</span>
+                  <span className={messageBody.length >= 1800 ? "message-char-count near-limit" : "message-char-count"}>{messageBody.length}/2000</span>
+                </div>
+              )}
             </form>
           </div>
         ) : (
@@ -1238,7 +1524,7 @@ function CommunityPanel({
                 {searchResult.friendshipState === "incoming" && <span>Request received below</span>}
                 {searchResult.friendshipState === "friends" && <button type="button" onClick={() => {
                   const friend = overview?.friends.find((item) => item.user.userId === searchResult.user.userId);
-                  if (friend) setSelectedFriend(friend);
+                  if (friend) openConversation(friend);
                 }}>Message</button>}
               </div>
             )}
@@ -1259,17 +1545,21 @@ function CommunityPanel({
                 <section className="social-section">
                   <h3>Friends</h3>
                   {(overview?.friends.length ?? 0) === 0 ? <p className="social-empty">No friends yet. Find someone by email or add them from a comment.</p> : overview!.friends.map((friend) => (
-                    <button className="social-person friend" type="button" key={friend.relationshipId} onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(false); setSelectedFriend(friend); }}>
-                      <SocialAvatar user={friend.user} />
+                    <button className="social-person friend" type="button" key={friend.relationshipId} onClick={() => openConversation(friend)}>
+                      <span className="social-avatar-wrap">
+                        <SocialAvatar user={friend.user} />
+                        {friend.user.isOnline && <span className="social-presence-dot online" aria-hidden="true" />}
+                      </span>
                       <span>
                         <strong>{friend.user.name}</strong>
                         <small className={friend.user.isOnline ? "friend-presence online" : "friend-presence"}>
                           <i aria-hidden="true" />
-                          {friend.user.unreadMessages > 0
-                            ? `${friend.user.unreadMessages} unread · ${friend.user.isOnline ? "Online" : "Offline"}`
-                            : formatPresence(friend.user)}
+                          {formatPresence(friend.user)}
                         </small>
                       </span>
+                      {friend.user.unreadMessages > 0 && (
+                        <span className="social-unread-pill" aria-label={`${friend.user.unreadMessages} unread`}>{Math.min(friend.user.unreadMessages, 99)}</span>
+                      )}
                       <span className="social-person-arrow">→</span>
                     </button>
                   ))}
