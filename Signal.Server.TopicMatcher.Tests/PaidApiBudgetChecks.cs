@@ -84,6 +84,10 @@ internal static class PaidApiBudgetChecks
                 && mapProvider.LastUri?.AbsoluteUri == "https://atlas.microsoft.com/styling/glyphs/Segoe%20UI%20Regular/0-255.pbf?api-version=2.0"
                 && mapProvider.MapKey == "valid-shaped-map-test-key",
                 "The map relay must scope and escape the provider URL and supply the private key on the upstream request.");
+            mapProvider.NextMediaType = "binary/octet-stream";
+            map.Request.QueryString = new QueryString("?api-version=2.0");
+            Check(await map.Get("styling/glyphs/Roboto-Regular/0-255.pbf", default) is FileContentResult { ContentType: "binary/octet-stream" },
+                "The map relay must pass through Azure Maps font glyphs served as binary/octet-stream.");
             mapProvider.NextMediaType = "image/pbf";
             map.Request.QueryString = new QueryString("?api-version=2.1&tilesetId=microsoft.base&zoom=2&x=3&y=2");
             Check(await map.Get("map/tile", default) is FileContentResult { ContentType: "image/pbf" },

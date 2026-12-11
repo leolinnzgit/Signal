@@ -194,7 +194,7 @@ html:has(.earthquake-alert[open]) { overflow: hidden; }
   width: 100%;
   height: 100%;
 }
-.earthquake-azure-map-container.is-loading {
+.earthquake-azure-map-container[data-loading="true"] {
   visibility: hidden;
   pointer-events: none;
 }

@@ -455,6 +455,7 @@ export default function EarthquakeMap({
         zoom: cameraRef.current?.zoom ?? (targetQuake ? 7 : initialCenter?.zoom ?? (initialCenter ? 7 : 2)),
         style: theme,
         view: "Auto",
+        enableAccessibilityLocationFallback: false,
       });
 
       mapInstanceRef.current = map;
@@ -842,11 +843,12 @@ export default function EarthquakeMap({
               </div>
             )}
 
-            {/* Azure Maps Web SDK Container */}
+            {/* Azure Maps Web SDK Container (className must stay static so React never wipes SDK-added atlas-map classes) */}
             {data?.azureMapsConfigured && !sdkFailed && (
               <div
                 ref={mapContainerRef}
-                className={`earthquake-azure-map-container${mapReady ? "" : " is-loading"}`}
+                className="earthquake-azure-map-container"
+                data-loading={mapReady ? undefined : "true"}
                 aria-label="Interactive Azure Map"
               />
             )}

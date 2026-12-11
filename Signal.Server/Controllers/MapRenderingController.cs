@@ -16,7 +16,7 @@ public sealed class MapRenderingController(
     private static readonly HashSet<string> ContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
         "application/json", "application/geo+json", "application/vnd.mapbox-tilejson",
-        "application/octet-stream", "application/x-protobuf", "application/protobuf",
+        "application/octet-stream", "binary/octet-stream", "application/x-protobuf", "application/protobuf",
         "application/pbf", "application/vnd.mapbox-vector-tile", "image/pbf",
         "image/png", "image/jpeg", "image/webp", "font/woff", "font/woff2"
     };
