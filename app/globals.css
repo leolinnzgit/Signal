@@ -6642,6 +6642,19 @@ html:has(.listening-library-dialog[open]) { overflow: hidden; }
 .listening-library-dialog .listen-later-actions button { margin: 0; min-height: 40px; padding: .45rem .65rem; }
 .listening-library-empty h3 { margin: 0 0 .65rem; font-size: 1rem; }
 .listening-library-empty p { color: var(--text-strong-muted); line-height: 1.6; font-size: .85rem; }
+.listening-time-card { margin: 0 0 1.25rem; padding: 1rem 1.1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--card-background); }
+.listening-time-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+.listening-time-heading strong { font-size: 1.35rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.listening-time-label { margin: 0; color: var(--text-strong-muted); text-transform: uppercase; letter-spacing: .14em; font-size: .65rem; }
+.listening-time-meter { height: 8px; margin: .8rem 0 .7rem; overflow: hidden; border-radius: 999px; background: color-mix(in srgb, var(--page-text) 12%, transparent); }
+.listening-time-meter span { display: block; height: 100%; border-radius: inherit; background: #2f9e6b; transition: width .3s ease; }
+.listening-time-card[data-level="warning"] .listening-time-meter span { background: #d9902a; }
+.listening-time-card[data-level="over"] .listening-time-meter span { background: var(--red); }
+.listening-time-breakdown { display: grid; gap: .35rem; margin: 0; font-size: .82rem; }
+.listening-time-breakdown div { display: flex; justify-content: space-between; gap: 1rem; }
+.listening-time-breakdown dt { color: var(--text-strong-muted); }
+.listening-time-breakdown dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+.listening-time-note { margin: .65rem 0 0; color: var(--text-strong-muted); font-size: .75rem; line-height: 1.5; }
 .listen-later-add-compact { position: relative; display: grid; place-items: center; width: 2.25rem; height: 2.25rem; }
 .listen-later-add-compact button { display: grid; place-items: center; width: 100%; height: 100%; min-height: 0; padding: 0; border-color: var(--line); border-radius: 50%; background: var(--page-background); color: var(--text-muted); }
 .listen-later-add-compact button:hover,

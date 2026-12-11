@@ -1,3 +1,5 @@
+import { listeningTime } from "./listening-time";
+
 const listeningLimit = 60 * 60_000;
 const breakDuration = 10 * 60_000;
 const storageKey = "signal.listening-break.v1";
@@ -41,8 +43,15 @@ function createTracker() {
         time.listened = 0;
       }
     } else if (playing.size) {
-      time.listened += Math.max(0, now - measuredAt);
+      const elapsed = Math.max(0, now - measuredAt);
+      time.listened += elapsed;
       time.quietSince = now;
+      // Wall time is counted once even if several sources overlap. Audio elements carry
+      // Signal's recorded/streamed voices; utterances are the free on-device browser voice.
+      if (elapsed) {
+        const recorded = [...playing.keys()].some(source => typeof HTMLMediaElement !== "undefined" && source instanceof HTMLMediaElement);
+        try { listeningTime().add(recorded ? "recorded" : "browser", measuredAt, elapsed); } catch { /* Usage tracking never blocks playback. */ }
+      }
     } else if (now - time.quietSince >= breakDuration) {
       time.listened = 0;
     }
@@ -102,6 +111,8 @@ function getTracker() { return tracker ??= createTracker(); }
 
 export function canStartListening() { return getTracker().canPlay(); }
 
+export function flushListeningTime() { getTracker().check(); }
+
 export function observeListeningBreak(listener: (until: number) => void) {
   return getTracker().subscribe(listener);
 }
@@ -148,13 +159,24 @@ export function watchListeningAudio() {
     if (event.target instanceof HTMLAudioElement && !registeredAudio.has(event.target)) registerAudio(event.target);
   };
   const check = () => getTracker().check();
+  const upload = () => { void listeningTime().sync(); };
+  const hidden = () => {
+    check();
+    if (document.visibilityState === "hidden") void listeningTime().sync({ keepalive: true });
+  };
+  const leave = () => { check(); void listeningTime().sync({ keepalive: true }); };
+  const timer = window.setInterval(() => { check(); upload(); }, 60_000);
   document.addEventListener("play", onPlay, true);
-  document.addEventListener("visibilitychange", check);
-  window.addEventListener("pagehide", check);
+  document.addEventListener("visibilitychange", hidden);
+  window.addEventListener("pagehide", leave);
+  window.addEventListener("online", upload);
+  upload();
   return () => {
+    window.clearInterval(timer);
     document.removeEventListener("play", onPlay, true);
-    document.removeEventListener("visibilitychange", check);
-    window.removeEventListener("pagehide", check);
+    document.removeEventListener("visibilitychange", hidden);
+    window.removeEventListener("pagehide", leave);
+    window.removeEventListener("online", upload);
   };
 }
 

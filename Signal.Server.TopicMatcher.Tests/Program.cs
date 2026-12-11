@@ -14,6 +14,7 @@ using Signal.Server.Models;
 using Signal.Server.Services;
 
 if (args.FirstOrDefault() == "--cortex-news-only") { await CortexNewsChecks.RunAsync(args.ElementAtOrDefault(1)); return; }
+if (args.Contains("--listening-time-only")) { await ListeningTimeChecks.RunAsync(); return; }
 await PaidApiAccessChecks.RunAsync();
 if (args.Contains("--paid-access-only")) return;
 await PaidApiBudgetChecks.RunAsync();
@@ -38,6 +39,7 @@ if (args.Contains("--rss-limit-only")) return;
 await QueueHandoffChecks.RunAsync();
 await ListeningQueueChecks.RunAsync();
 await ListeningProgressChecks.RunAsync();
+await ListeningTimeChecks.RunAsync();
 await BriefingProgressChecks.RunAsync();
 await ListeningHandoffChecks.RunAsync();
 if (args.Contains("--listening-progress-only")) return;

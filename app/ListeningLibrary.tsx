@@ -2,6 +2,7 @@
 import { useRef, useState, type KeyboardEvent } from "react";
 import { ListenLater, useListenLaterCount } from "./ListenLater";
 import { SharedListeningResume, useSavedListeningSummary } from "./SharedListening";
+import ListeningTimeSummaryCard from "./ListeningTimeSummary";
 
 export default function ListeningLibrary({ beforePlay }: { beforePlay?: () => void }) {
   const saved = useSavedListeningSummary(), count = useListenLaterCount();
@@ -37,6 +38,7 @@ export default function ListeningLibrary({ beforePlay }: { beforePlay?: () => vo
         <button type="button" role="tab" id="listening-tab-later" aria-controls="listening-panel-later" aria-selected={tab === "later"} tabIndex={tab === "later" ? 0 : -1} onClick={() => setTab("later")}>Listen later <span>{count ?? 0}</span></button>
       </div>
       {open && <div className="listening-library-body">
+        <ListeningTimeSummaryCard />
         <div role="tabpanel" id="listening-panel-resume" aria-labelledby="listening-tab-resume" hidden={tab !== "resume"}>
           {!saved.hasStory && <div className="listening-library-empty"><h3>Nothing to resume yet</h3><p>Play a full story on your phone or Watch to save your place.</p></div>}
           <SharedListeningResume beforePlay={beforePlay} />
