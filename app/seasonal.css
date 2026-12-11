@@ -174,8 +174,8 @@ html[data-season="christmas"] .auth-intro::after {
 }
 
 /* Snow settled on top of the dashboard footer. */
-html[data-season="christmas"] footer { position: relative; }
-html[data-season="christmas"] footer::before {
+html[data-season="christmas"] main > footer { position: relative; }
+html[data-season="christmas"] main > footer::before {
   content: "";
   position: absolute;
   inset: -6px 0 auto;

@@ -189,8 +189,14 @@ html:has(.earthquake-alert[open]) { overflow: hidden; }
   background: #111317;
 }
 .earthquake-azure-map-container {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
+}
+.earthquake-azure-map-container.is-loading {
+  visibility: hidden;
+  pointer-events: none;
 }
 .earthquake-map-loading,
 .earthquake-map-error {
@@ -492,7 +498,7 @@ html:has(.earthquake-alert[open]) { overflow: hidden; }
 .earthquake-map-dialog { --page-text: #f3f4f6; --text-muted: #cbd5e1; color: #f3f4f6; color-scheme: dark; }
 .earthquake-map-body { min-height: 0; overflow: auto; }
 .earthquake-map-canvas-area { min-height: 12rem; }
-.earthquake-radar-fallback { position: absolute; inset: 0; padding: .75rem; }
+.earthquake-radar-fallback { position: absolute; inset: 0; z-index: 2; background: #111317; padding: .75rem; }
 .radar-canvas-wrap { width: min(100%, 60rem); height: calc(100% - 2rem); min-height: 0; }
 .coordinate-overview-label { margin: 0; color: #cbd5e1; font-size: .75rem; text-align: center; }
 .disaster-map-toolbar { padding: .6rem 1.25rem; background: #171815; color: #cbd5e1; }

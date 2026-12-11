@@ -369,8 +369,15 @@ export default function EarthquakeMap({
     selectPinGroupRef.current = selectPinGroup;
   }, [selectPinGroup]);
 
-  // Reset stored camera when opening with a new target
-  useEffect(() => { cameraRef.current = null; }, [targetQuake, initialCenter?.latitude, initialCenter?.longitude, isOpen]);
+  // Reset stored camera and retry Azure Maps when opening or refreshing
+  useEffect(() => {
+    cameraRef.current = null;
+    if (isOpen) setSdkFailed(false);
+  }, [targetQuake, initialCenter?.latitude, initialCenter?.longitude, isOpen]);
+
+  useEffect(() => {
+    if (isOpen && refresh > 0) setSdkFailed(false);
+  }, [isOpen, refresh]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -401,7 +408,7 @@ export default function EarthquakeMap({
 
   // Initialize or dispose Azure Map instance once per open session / configuration
   useEffect(() => {
-    if (!isOpen || !data?.azureMapsConfigured || !sdkLoaded || !window.atlas) {
+    if (!isOpen || !data?.azureMapsConfigured || !sdkLoaded || !window.atlas || sdkFailed) {
       return;
     }
     setMapReady(false);
@@ -428,13 +435,22 @@ export default function EarthquakeMap({
     userMarkerRef.current = null;
     weatherTileLayersRef.current = {};
 
+    let ready = false;
+    let resizeObserver: ResizeObserver | null = null;
+
     try {
       const map = new window.atlas.Map(container, {
         authOptions: {
           authType: "subscriptionKey",
           subscriptionKey: "signal-map-proxy",
         },
-        transformRequest: (url: string) => ({ url: new URL(routeAzureMapRequest(url), window.location.origin).href }),
+        transformRequest: (url: string) => {
+          const routed = routeAzureMapRequest(url);
+          if (routed !== url) {
+            return { url: new URL(routed, window.location.origin).href, credentials: "same-origin" };
+          }
+          return { url };
+        },
         center: cameraRef.current?.center ?? defaultCenter,
         zoom: cameraRef.current?.zoom ?? (targetQuake ? 7 : initialCenter?.zoom ?? (initialCenter ? 7 : 2)),
         style: theme,
@@ -443,10 +459,18 @@ export default function EarthquakeMap({
 
       mapInstanceRef.current = map;
 
-      map.events.add("error", () => { setSdkFailed(true); setMapReady(false); });
+      map.events.add("error", (event?: { error?: { status?: number } }) => {
+        const status = event?.error?.status;
+        if (!ready || status === 401 || status === 403) {
+          setSdkFailed(true);
+          setMapReady(false);
+        }
+      });
       map.events.add("ready", () => {
+        ready = true;
         setSdkFailed(false);
         setMapReady(true);
+        map.resize?.();
         map.controls.add(
           [
             new window.atlas!.control.ZoomControl(),
@@ -459,12 +483,20 @@ export default function EarthquakeMap({
           { position: "top-right" },
         );
       });
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          mapInstanceRef.current?.resize?.();
+        });
+        resizeObserver.observe(container);
+      }
     } catch {
       setSdkFailed(true);
       // Keep the coordinate overview available if WebGL is unavailable.
     }
 
     return () => {
+      resizeObserver?.disconnect();
       markersRef.current = [];
       userMarkerRef.current = null;
       weatherTileLayersRef.current = {};
@@ -478,7 +510,7 @@ export default function EarthquakeMap({
     };
     // Intentionally excludes `events` and `allEvents` so filter toggles update markers without recreating the map.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, data?.azureMapsConfigured, sdkLoaded, targetQuake, initialCenter?.latitude, initialCenter?.longitude, host]);
+  }, [isOpen, data?.azureMapsConfigured, sdkLoaded, sdkFailed, targetQuake, initialCenter?.latitude, initialCenter?.longitude, host]);
 
   // Synchronize live Azure Maps weather radar and infrared cloud tile layers
   useEffect(() => {
@@ -636,7 +668,7 @@ export default function EarthquakeMap({
                     : `${data.source} + GDACS · ${visibleDisasterCount} reports`
                   : "Loading reports…"}
               </span>
-              {data?.azureMapsConfigured ? (
+              {data?.azureMapsConfigured && !sdkFailed ? (
                 <span className="azure-badge active" title="Azure Maps Gen2 active">
                   <span className="dot" /> Azure Maps
                 </span>
@@ -811,10 +843,10 @@ export default function EarthquakeMap({
             )}
 
             {/* Azure Maps Web SDK Container */}
-            {data?.azureMapsConfigured && (
+            {data?.azureMapsConfigured && !sdkFailed && (
               <div
                 ref={mapContainerRef}
-                className="earthquake-azure-map-container"
+                className={`earthquake-azure-map-container${mapReady ? "" : " is-loading"}`}
                 aria-label="Interactive Azure Map"
               />
             )}

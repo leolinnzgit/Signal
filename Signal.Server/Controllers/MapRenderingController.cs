@@ -1,3 +1,4 @@
+using System.Net;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -14,8 +15,9 @@ public sealed class MapRenderingController(
     internal const string ClientName = "azure-map-rendering";
     private static readonly HashSet<string> ContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "application/json", "application/geo+json", "application/octet-stream",
-        "application/x-protobuf", "application/vnd.mapbox-vector-tile",
+        "application/json", "application/geo+json", "application/vnd.mapbox-tilejson",
+        "application/octet-stream", "application/x-protobuf", "application/protobuf",
+        "application/pbf", "application/vnd.mapbox-vector-tile", "image/pbf",
         "image/png", "image/jpeg", "image/webp", "font/woff", "font/woff2"
     };
 
@@ -42,6 +44,19 @@ public sealed class MapRenderingController(
                 return StatusCode((int)upstream.StatusCode is 403 or 404 or 429 ? (int)upstream.StatusCode : 502);
             }
 
+            if (upstream.StatusCode == HttpStatusCode.NoContent)
+            {
+                Response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
+                var noContentCache = upstream.Headers.CacheControl;
+                if (noContentCache is not null)
+                {
+                    noContentCache.Public = false;
+                    noContentCache.Private = true;
+                    Response.Headers.CacheControl = noContentCache.ToString();
+                }
+                return NoContent();
+            }
+
             var mediaType = upstream.Content.Headers.ContentType?.MediaType;
             if (mediaType is null || !ContentTypes.Contains(mediaType)) return StatusCode(502);
             Response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
@@ -63,7 +78,7 @@ public sealed class MapRenderingController(
     internal static bool ValidAsset(string? asset)
     {
         if (string.IsNullOrEmpty(asset) || asset.Length > 200
-            || asset.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('/' or '_' or '-' or '.' or ',' or ' '))
+            || asset.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('/' or '_' or '-' or '.' or ',' or ' ' or '@'))
             || asset.Split('/').Any(segment => segment is "" or "." or ".."))
             return false;
 
@@ -72,7 +87,7 @@ public sealed class MapRenderingController(
         {
             "map" => segments[1] is "tile" or "tileset" or "tiles" or "style" or "styles" or "attribution" or "copyright",
             "styling" => segments[1] is "styles" or "sprite" or "sprites" or "glyph" or "glyphs" or "font" or "fonts",
-            "traffic" => asset == "traffic/flow/tile/pbf",
+            "traffic" => asset is "traffic/flow/tile/pbf" or "traffic/incident/tile/pbf",
             _ => false
         };
     }

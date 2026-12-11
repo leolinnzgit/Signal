@@ -66,7 +66,10 @@ internal static class PaidApiBudgetChecks
             await CheckFreeTiersAsync(Path.Combine(directory.FullName, "free-usage.db"));
 
             Check(MapRenderingController.ValidAsset("map/tile") && MapRenderingController.ValidAsset("styling/styles/road")
+                && MapRenderingController.ValidAsset("styling/sprites/night/sprite@2x.json")
+                && MapRenderingController.ValidAsset("styling/sprites/night/sprite@2x.png")
                 && MapRenderingController.ValidAsset("styling/glyphs/Segoe UI Regular/0-255.pbf")
+                && MapRenderingController.ValidAsset("traffic/incident/tile/pbf")
                 && !MapRenderingController.ValidAsset("map/tile/../geocode")
                 && !MapRenderingController.ValidAsset("styling//styles") && !MapRenderingController.ValidAsset("/geocode"),
                 "The map relay must only accept allowlisted rendering paths.");
@@ -81,6 +84,13 @@ internal static class PaidApiBudgetChecks
                 && mapProvider.LastUri?.AbsoluteUri == "https://atlas.microsoft.com/styling/glyphs/Segoe%20UI%20Regular/0-255.pbf?api-version=2.0"
                 && mapProvider.MapKey == "valid-shaped-map-test-key",
                 "The map relay must scope and escape the provider URL and supply the private key on the upstream request.");
+            mapProvider.NextMediaType = "image/pbf";
+            map.Request.QueryString = new QueryString("?api-version=2.1&tilesetId=microsoft.base&zoom=2&x=3&y=2");
+            Check(await map.Get("map/tile", default) is FileContentResult { ContentType: "image/pbf" },
+                "The map relay must pass through Azure Maps vector tiles served as image/pbf.");
+            mapProvider.NextStatusCode = HttpStatusCode.NoContent;
+            Check(await map.Get("map/tile", default) is NoContentResult,
+                "The map relay must preserve 204 No Content responses for empty ocean and overlay tiles.");
         }
         finally
         {
@@ -127,14 +137,22 @@ internal static class PaidApiBudgetChecks
         public int Calls { get; private set; }
         public Uri? LastUri { get; private set; }
         public string? MapKey { get; private set; }
+        public HttpStatusCode NextStatusCode { get; set; } = HttpStatusCode.OK;
+        public string NextMediaType { get; set; } = "application/octet-stream";
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             Calls++;
             LastUri = request.RequestUri;
             MapKey = request.Headers.TryGetValues("subscription-key", out var values) ? values.Single() : null;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([0]) {
-                Headers = { ContentType = new("application/octet-stream") }
+            var status = NextStatusCode;
+            var mediaType = NextMediaType;
+            NextStatusCode = HttpStatusCode.OK;
+            NextMediaType = "application/octet-stream";
+            if (status == HttpStatusCode.NoContent)
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new ByteArrayContent([0]) {
+                Headers = { ContentType = new(mediaType) }
             } });
         }
     }

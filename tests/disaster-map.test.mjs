@@ -20,6 +20,8 @@ test("routes Azure rendering requests through Signal's authenticated endpoint", 
     "/api/maps/render/map/tile?zoom=7&x=1&y=2");
   assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/styling/styles/road?api-version=2023-01-01"),
     "/api/maps/render/styling/styles/road?api-version=2023-01-01");
+  assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/styling/sprites/night/sprite@2x.json?styleVersion=2023-01-01&api-version=2.0"),
+    "/api/maps/render/styling/sprites/night/sprite@2x.json?styleVersion=2023-01-01&api-version=2.0");
   assert.equal(routeAzureMapRequest("https://atlas.microsoft.com/sdk/example.js"),
     "https://atlas.microsoft.com/sdk/example.js");
 });
