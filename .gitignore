@@ -22,6 +22,7 @@
 .DS_Store
 *.pem
 /.codex-remote-attachments/
+/.codex-attachments/
 
 # debug
 .devserver*.log

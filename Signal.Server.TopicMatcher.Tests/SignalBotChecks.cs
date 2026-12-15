@@ -38,11 +38,11 @@ internal static class SignalBotChecks
     {
         foreach (var unsafeEndpoint in new[]
                  {
-                     "http://llnz-2162-resource.services.ai.azure.com",
+                     "http://signal-foundry.services.ai.azure.com",
                      "https://example.com",
-                     "https://llnz-2162-resource.services.ai.azure.com/openai",
-                     "https://llnz-2162-resource.services.ai.azure.com/?api-key=secret",
-                     "https://user:pass@llnz-2162-resource.services.ai.azure.com",
+                     "https://signal-foundry.services.ai.azure.com/openai",
+                     "https://signal-foundry.services.ai.azure.com/?api-key=secret",
+                     "https://user:pass@signal-foundry.services.ai.azure.com",
                  })
         {
             var threw = false;
@@ -65,7 +65,7 @@ internal static class SignalBotChecks
         var primaryConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["OpenAI:Endpoint"] = "https://llnz-2162-resource.services.ai.azure.com",
+                ["OpenAI:Endpoint"] = "https://signal-foundry.services.ai.azure.com",
                 ["OpenAI:Key"] = "openai-section-key-1234567890",
                 ["OpenAI:Deployment"] = "gpt-4.1-mini",
                 ["MicrosoftFoundry:Endpoint"] = "https://fallback.services.ai.azure.com",
@@ -76,7 +76,7 @@ internal static class SignalBotChecks
 
         var bound = new MicrosoftFoundryOptions();
         MicrosoftFoundryOptions.BindConfiguration(bound, primaryConfig);
-        Assert(bound.Endpoint == "https://llnz-2162-resource.services.ai.azure.com", "OpenAI section Endpoint should take priority.");
+        Assert(bound.Endpoint == "https://signal-foundry.services.ai.azure.com", "OpenAI section Endpoint should take priority.");
         Assert(bound.Key == "openai-section-key-1234567890", "OpenAI section Key should take priority.");
         Assert(bound.Deployment == "gpt-4.1-mini", "OpenAI section Deployment should take priority.");
         Assert(bound.ApiVersion == MicrosoftFoundryOptions.DefaultApiVersion, "Default API version should apply when omitted.");
@@ -121,7 +121,7 @@ internal static class SignalBotChecks
     {
         var validOptions = new MicrosoftFoundryOptions
         {
-            Endpoint = "https://llnz-2162-resource.services.ai.azure.com",
+            Endpoint = "https://signal-foundry.services.ai.azure.com",
             Key = "foundry-fake-key-for-tests-123456",
             Deployment = "gpt-4.1-mini",
         };
@@ -251,7 +251,7 @@ internal static class SignalBotChecks
 
         var foundryOptions = new MicrosoftFoundryOptions
         {
-            Endpoint = "https://llnz-2162-resource.services.ai.azure.com",
+            Endpoint = "https://signal-foundry.services.ai.azure.com",
             Key = "foundry-fake-key-for-tests-123456",
             Deployment = "gpt-4.1-mini",
         };

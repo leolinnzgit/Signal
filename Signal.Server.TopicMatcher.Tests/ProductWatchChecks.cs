@@ -74,7 +74,7 @@ internal static class ProductWatchChecks
 
         var foundryOptions = new MicrosoftFoundryOptions
         {
-            Endpoint = "https://llnz-2162-resource.services.ai.azure.com",
+            Endpoint = "https://signal-foundry.services.ai.azure.com",
             Key = "foundry-test-key-for-product-watch-12345",
             Deployment = "gpt-4.1-mini",
         };
@@ -260,7 +260,7 @@ internal static class ProductWatchChecks
 
         var foundryOptions = new MicrosoftFoundryOptions
         {
-            Endpoint = "https://llnz-2162-resource.services.ai.azure.com",
+            Endpoint = "https://signal-foundry.services.ai.azure.com",
             Key = "foundry-test-key-for-product-watch-12345",
             Deployment = "gpt-6.1-sol",
         };
