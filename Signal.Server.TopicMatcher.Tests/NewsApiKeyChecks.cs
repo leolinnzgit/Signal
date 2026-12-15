@@ -239,7 +239,7 @@ internal static class NewsApiKeyChecks
         {
             var user = await users.FindByIdAsync(userId);
             if (user is null) return Results.NotFound();
-            await signIn.SignInAsync(user, true);
+            await signIn.SignInAsync(user, isPersistent: false);
             return Results.Ok();
         });
         app.MapGet("/test/csrf", (HttpContext context, IAntiforgery csrf) =>

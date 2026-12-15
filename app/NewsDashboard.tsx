@@ -64,6 +64,21 @@ const DailyBriefingModal = lazy(() => import("./DailyBriefingModal"));
 const SignalBotModal = lazy(() => import("./SignalBotModal"));
 const ProductWatchModal = lazy(() => import("./ProductWatchModal"));
 const AddNewsLinkModal = lazy(() => import("./AddNewsLinkModal"));
+import MuteRulesModal, { MuteRulesSettingsSection } from "./MuteRulesModal";
+import {
+  createMuteRule,
+  filterArticleTopicsByMuteRules,
+  isArticleMutedByRules,
+  listMuteRules,
+  normalizeTopicKey,
+  type MuteRule,
+  type MuteTargetArticle,
+} from "./mute-rules";
+import ClippingVaultModal from "./ClippingVaultModal";
+import { listHighlights, type ArticleHighlightItem } from "./article-highlights";
+import ReadingInsightsModal from "./ReadingInsightsModal";
+import ReadingCollectionsModal from "./ReadingCollectionsModal";
+import { type CollectionItem, type StagedCollectionStory } from "./reading-collections";
 import {
   parseIncomingShareParams,
   stripIncomingShareParams,
@@ -723,6 +738,8 @@ type StoryFeedItemProps = {
   onCompareCluster: (cluster: StoryCluster) => void;
   onToggleBookmark: (article: FollowedArticle) => void;
   onOpenStockGraph: (options: { symbol?: string; topic?: string; highlightUrl?: string }) => void;
+  onMuteStory?: (article: FollowedArticle) => void;
+  onSaveToCollection?: (article: FollowedArticle) => void;
 };
 
 const StoryFeedItem = memo(function StoryFeedItem({
@@ -744,6 +761,8 @@ const StoryFeedItem = memo(function StoryFeedItem({
   onCompareCluster,
   onToggleBookmark,
   onOpenStockGraph,
+  onMuteStory,
+  onSaveToCollection,
 }: StoryFeedItemProps) {
   return (
     <li>
@@ -887,6 +906,28 @@ const StoryFeedItem = memo(function StoryFeedItem({
         >
           📁
         </button>
+        {onSaveToCollection && (
+          <button
+            type="button"
+            className="dossier-stage-button"
+            onClick={() => onSaveToCollection(article)}
+            aria-label={`Save ${article.title} to reading list`}
+            title="Save to reading list"
+          >
+            📚
+          </button>
+        )}
+        {onMuteStory && (
+          <button
+            type="button"
+            className="mute-story-button"
+            onClick={() => onMuteStory(article)}
+            aria-label={`Mute stories like ${article.title}`}
+            title="Mute keyword, publisher, or snooze topic"
+          >
+            🔕
+          </button>
+        )}
         {canDiscuss && (
           <button
             type="button"
@@ -1420,6 +1461,15 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
   const closeProductWatch = useCallback(() => setProductWatchOpen(false), []);
   const [addNewsLinkOpen, setAddNewsLinkOpen] = useState(false);
   const [pendingShareInput, setPendingShareInput] = useState<{ input: string; titleHint: string } | null>(null);
+  const [userMuteRules, setUserMuteRules] = useState<MuteRule[]>([]);
+  const [muteRulesOpen, setMuteRulesOpen] = useState(false);
+  const [muteTargetArticle, setMuteTargetArticle] = useState<MuteTargetArticle | null>(null);
+  const [clippingVaultOpen, setClippingVaultOpen] = useState(false);
+  const [clippingVaultArticleUrl, setClippingVaultArticleUrl] = useState<string | undefined>(undefined);
+  const [readerHighlights, setReaderHighlights] = useState<ArticleHighlightItem[]>([]);
+  const [readingInsightsOpen, setReadingInsightsOpen] = useState(false);
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
+  const [stagedCollectionStory, setStagedCollectionStory] = useState<StagedCollectionStory | null>(null);
   const [dailyCastOpen, setDailyCastOpen] = useState(false);
   const [sovereignRiskOpen, setSovereignRiskOpen] = useState(false);
   const [preMortemOpen, setPreMortemOpen] = useState(false);
@@ -2864,14 +2914,52 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
   useEffect(() => {
     if (typeof window === "undefined") return;
     const incoming = parseIncomingShareParams(window.location.search);
-    if (!incoming) return;
-    setPendingShareInput(incoming);
-    setAddNewsLinkOpen(true);
-    const cleaned = stripIncomingShareParams(window.location.href);
-    if (cleaned !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
-      window.history.replaceState(null, "", cleaned);
+    if (incoming) {
+      setPendingShareInput(incoming);
+      setAddNewsLinkOpen(true);
+      const cleaned = stripIncomingShareParams(window.location.href);
+      if (cleaned !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+        window.history.replaceState(null, "", cleaned);
+      }
     }
+    const onExternalImport = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string; title?: string }>).detail;
+      if (!detail?.url) return;
+      setPendingShareInput({ input: detail.url, titleHint: detail.title ?? "" });
+      setAddNewsLinkOpen(true);
+    };
+    window.addEventListener("signal:open-import-link", onExternalImport);
+    return () => window.removeEventListener("signal:open-import-link", onExternalImport);
   }, []);
+
+  useEffect(() => {
+    if (user.isLocalPreview) return;
+    let active = true;
+    listMuteRules()
+      .then((res) => {
+        if (active && Array.isArray(res.rules)) setUserMuteRules(res.rules);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user.isLocalPreview]);
+
+  useEffect(() => {
+    if (!readerArticle || user.isLocalPreview) {
+      setReaderHighlights([]);
+      return;
+    }
+    let active = true;
+    listHighlights({ articleUrl: readerArticle.url })
+      .then((res) => {
+        if (active && Array.isArray(res.highlights)) setReaderHighlights(res.highlights);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [readerArticle, user.isLocalPreview]);
 
   useEffect(() => {
     if (!ready) return;
@@ -3091,9 +3179,40 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
     [topicFilteredArticles, selectedProvider],
   );
 
+  const handleMuteStory = useCallback((article: FollowedArticle) => {
+    setMuteTargetArticle({
+      title: article.title,
+      summary: article.summary,
+      source: article.source,
+      url: article.url,
+      topics: article.topics,
+    });
+    setMuteRulesOpen(true);
+  }, []);
+
+  const handleSaveToCollection = useCallback((article: FollowedArticle) => {
+    setStagedCollectionStory({
+      url: article.url,
+      title: article.title,
+      source: article.source,
+      summary: article.summary,
+      imageUrl: article.imageUrl,
+    });
+    setCollectionsOpen(true);
+  }, []);
+
   const noiseFilteredArticles = useMemo(
-    () => filteredArticles.filter((article) => !isArticleMuted(article, keywordRules)),
-    [filteredArticles, keywordRules],
+    () =>
+      filteredArticles.filter(
+        (article) =>
+          !isArticleMuted(article, keywordRules) &&
+          !isArticleMutedByRules(article, userMuteRules) &&
+          (selectedTopic === ALL_TOPICS ||
+            filterArticleTopicsByMuteRules(article, userMuteRules).some(
+              (t) => normalizeTopicKey(t) === normalizeTopicKey(selectedTopic),
+            )),
+      ),
+    [filteredArticles, keywordRules, userMuteRules, selectedTopic],
   );
 
   const clusteredFeedItems = useMemo(
@@ -5134,7 +5253,10 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
             <span className="theme-toggle-icon" aria-hidden="true">{theme === "dark" ? "\u263E" : "\u2600"}</span>
             <span className="theme-toggle-label">{theme === "dark" ? "Dark" : theme === "light" ? "Light" : "Theme"}</span>
           </button>
-          <ListeningLibrary beforePlay={() => { weatherAudio.stop(); if (readerArticle) closeArticleReader(); if (headlineQueue) closeHeadlinePlayer(); }} />
+          <ListeningLibrary
+            beforePlay={() => { weatherAudio.stop(); if (readerArticle) closeArticleReader(); if (headlineQueue) closeHeadlinePlayer(); }}
+            onOpenInsights={() => setReadingInsightsOpen(true)}
+          />
           <AppSettings
             briefing={<>
           <div className="settings-row">
@@ -5190,6 +5312,13 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
               </span>
             </label>
           )}
+          <MuteRulesSettingsSection
+            rules={userMuteRules}
+            onOpenManager={() => {
+              setMuteTargetArticle(null);
+              setMuteRulesOpen(true);
+            }}
+          />
           <div className="noise-cancellation-settings">
             <h4>Executive Noise Cancellation &amp; Keywords</h4>
             <div className="settings-row">
@@ -5674,6 +5803,51 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                 <small>Extract a story URL &amp; match to a topic</small>
               </span>
               <span className="trends-picker-action">Add link</span>
+            </button>
+          </div>
+
+          <div
+            className="signal-personal-tools-bar"
+            role="toolbar"
+            aria-label="Reading lists, clippings, insights, and mute rules"
+            style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem", margin: "0.5rem 0 0.75rem" }}
+          >
+            <button
+              type="button"
+              className="mute-rules-chip"
+              onClick={() => {
+                setStagedCollectionStory(null);
+                setCollectionsOpen(true);
+              }}
+            >
+              📚 Reading lists
+            </button>
+            <button
+              type="button"
+              className="mute-rules-chip"
+              onClick={() => {
+                setClippingVaultArticleUrl(undefined);
+                setClippingVaultOpen(true);
+              }}
+            >
+              📝 Clippings &amp; notes
+            </button>
+            <button
+              type="button"
+              className="mute-rules-chip"
+              onClick={() => setReadingInsightsOpen(true)}
+            >
+              📊 Insights &amp; pacing
+            </button>
+            <button
+              type="button"
+              className="mute-rules-chip"
+              onClick={() => {
+                setMuteTargetArticle(null);
+                setMuteRulesOpen(true);
+              }}
+            >
+              🔕 Mutes{userMuteRules.length > 0 ? ` (${userMuteRules.length})` : ""}
             </button>
           </div>
 
@@ -6719,6 +6893,8 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                   onCompareCluster={handleCompareCluster}
                   onToggleBookmark={handleToggleStoryBookmark}
                   onOpenStockGraph={handleOpenStockGraph}
+                  onMuteStory={handleMuteStory}
+                  onSaveToCollection={handleSaveToCollection}
                 />
               ))}
             </ol>
@@ -7091,6 +7267,9 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
             role="dialog"
             aria-modal={!readerMinimized}
             aria-labelledby="article-reader-title"
+            data-highlight-article-url={readerArticle.url}
+            data-highlight-article-title={readerArticle.title}
+            data-highlight-article-source={readerArticle.source}
           >
             <header className="article-reader-header">
               <div className="article-reader-toolbar">
@@ -7154,6 +7333,33 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                     title="Clip Social Soundbite & Audiogram"
                   >
                     🎙️ Soundbite
+                  </button>
+                  <button
+                    type="button"
+                    className="article-reader-share"
+                    onClick={() => handleSaveToCollection(readerArticle)}
+                    title="Save to a private or shared reading list"
+                  >
+                    📚 List
+                  </button>
+                  <button
+                    type="button"
+                    className="article-reader-share"
+                    onClick={() => {
+                      setClippingVaultArticleUrl(readerArticle.url);
+                      setClippingVaultOpen(true);
+                    }}
+                    title="View saved highlights and margin notes"
+                  >
+                    📝 Notes{readerHighlights.length > 0 ? ` (${readerHighlights.length})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    className="article-reader-share"
+                    onClick={() => handleMuteStory(readerArticle)}
+                    title="Mute keyword, publisher, or snooze topic"
+                  >
+                    🔕 Mute
                   </button>
                   <a href={readerOriginalUrl} target="_blank" rel="noreferrer">
                     Open original <span aria-hidden="true">&#8599;</span>
@@ -7403,7 +7609,7 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
                     paragraphs={readerTranslation?.paragraphs ?? readerContent.article.paragraphs}
                   />
                   {(readerTranslation?.paragraphs ?? readerContent.article.paragraphs).map((paragraph, index) => (
-                    <p key={`${index}-${paragraph.slice(0, 24)}`} lang={readerTranslation?.language} dir="auto"><ArticleReadingText text={paragraph} paragraphIndex={index} section={readerReading.section} /></p>
+                    <p key={`${index}-${paragraph.slice(0, 24)}`} data-paragraph-index={index} lang={readerTranslation?.language} dir="auto"><ArticleReadingText text={paragraph} paragraphIndex={index} section={readerReading.section} highlights={readerHighlights} onSelectHighlight={() => { setClippingVaultArticleUrl(readerArticle.url); setClippingVaultOpen(true); }} /></p>
                   ))}
                   <div className="article-reader-end">
                     <span>End of reader view</span>
@@ -8071,7 +8277,105 @@ export default function NewsDashboard({ user, articleToOpen, renderArticleCommen
         tripwiresOpen={tripwiresOpen}
         onCloseTripwires={() => setTripwiresOpen(false)}
       />
-      <WordLookupPopover />
+      <MuteRulesModal
+        isOpen={muteRulesOpen}
+        onClose={() => {
+          setMuteRulesOpen(false);
+          setMuteTargetArticle(null);
+        }}
+        followedTopics={preferences.topics}
+        targetArticle={muteTargetArticle}
+        rules={userMuteRules}
+        onRulesChanged={setUserMuteRules}
+      />
+      <ClippingVaultModal
+        isOpen={clippingVaultOpen}
+        onClose={() => setClippingVaultOpen(false)}
+        initialArticleUrl={clippingVaultArticleUrl}
+        onHighlightsMutated={() => {
+          if (readerArticle) {
+            void listHighlights({ articleUrl: readerArticle.url })
+              .then((res) => setReaderHighlights(res.highlights))
+              .catch(() => {});
+          }
+        }}
+        onOpenArticle={(art) =>
+          openArticleReader(
+            {
+              url: art.url,
+              title: art.title,
+              source: art.source,
+              publishedAt: "",
+              summary: "",
+              topics: [],
+              providers: [],
+            },
+            readerCloseButton.current ?? document.body,
+          )
+        }
+      />
+      <ReadingInsightsModal
+        isOpen={readingInsightsOpen}
+        onClose={() => setReadingInsightsOpen(false)}
+        onSelectTopic={(topic) => {
+          setFeedView("latest");
+          selectTopicFilter(topic);
+        }}
+        onSnoozeTopic={(topic) => {
+          void createMuteRule({ kind: "topic", pattern: topic, durationHours: 720 })
+            .then((saved) => {
+              setUserMuteRules((curr) => [saved, ...curr.filter((r) => r.id !== saved.id)]);
+              setNotice(`Snoozed "${topic}" for 30 days.`);
+            })
+            .catch(() => {});
+        }}
+      />
+      <ReadingCollectionsModal
+        isOpen={collectionsOpen}
+        onClose={() => {
+          setCollectionsOpen(false);
+          setStagedCollectionStory(null);
+        }}
+        pendingStory={stagedCollectionStory}
+        onOpenArticle={(art) =>
+          openArticleReader(
+            {
+              url: art.url,
+              title: art.title,
+              source: art.source,
+              publishedAt: "",
+              summary: art.summary ?? "",
+              topics: [],
+              providers: [],
+            },
+            readerCloseButton.current ?? document.body,
+          )
+        }
+        onPlayCollection={(items: CollectionItem[], collectionName: string) => {
+          if (!items.length) return;
+          weatherAudio.stop();
+          if (readerArticle) closeArticleReader();
+          setHeadlineQueueRandomized(false);
+          setHeadlinesMinimized(false);
+          setHeadlineQueue(
+            items.map((item) => ({
+              url: item.url,
+              title: item.title,
+              source: item.source || collectionName,
+              publishedAt: item.createdAt,
+              summary: item.summary,
+              imageUrl: item.imageUrl || undefined,
+              topics: [collectionName],
+              providers: [collectionName],
+            })),
+          );
+        }}
+      />
+      <WordLookupPopover
+        onHighlightSaved={(saved) =>
+          setReaderHighlights((curr) => [saved, ...curr.filter((h) => h.id !== saved.id)])
+        }
+      />
       <footer><p><span className="footer-dot" /> SIGNAL gathers public reporting and sends you to the original publisher.</p></footer>
     </main>
   );

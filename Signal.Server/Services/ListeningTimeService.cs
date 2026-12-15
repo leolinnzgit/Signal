@@ -9,6 +9,7 @@ public sealed record ListeningTimeTotals(long RecordedMilliseconds, long Browser
     public long TotalMilliseconds => RecordedMilliseconds + BrowserMilliseconds;
 }
 public sealed record ListeningTimeSummary(ListeningTimeTotals Period, ListeningTimeTotals AllTime, long? TrackingSince);
+public sealed record ListeningTimeSlicePoint(string Kind, long StartedAt, long Milliseconds);
 
 /// <summary>
 /// Durable per-account playback time. Clients upload small slices with random IDs so
@@ -132,5 +133,27 @@ public sealed class ListeningTimeService
         reader.Read();
         return new(new(reader.GetInt64(0), reader.GetInt64(1)), new(reader.GetInt64(2), reader.GetInt64(3)),
             reader.IsDBNull(4) ? null : reader.GetInt64(4));
+    }
+
+    public ListeningTimeSlicePoint[] GetSlicesSince(string userId, DateTimeOffset since)
+    {
+        if (string.IsNullOrEmpty(userId)) throw new UnauthorizedAccessException();
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT Kind, StartedAt, Milliseconds
+            FROM ListeningTime
+            WHERE UserId = $user AND StartedAt >= $since
+            ORDER BY StartedAt ASC
+            """;
+        command.Parameters.AddWithValue("$user", userId);
+        command.Parameters.AddWithValue("$since", since.ToUnixTimeMilliseconds());
+        using var reader = command.ExecuteReader();
+        var results = new List<ListeningTimeSlicePoint>();
+        while (reader.Read())
+        {
+            results.Add(new ListeningTimeSlicePoint(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2)));
+        }
+        return [.. results];
     }
 }

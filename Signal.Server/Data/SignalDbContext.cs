@@ -36,6 +36,20 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options)
 
     public DbSet<ApiKey> ApiKeys => Set<ApiKey>();
 
+    public DbSet<UserMuteRule> UserMuteRules => Set<UserMuteRule>();
+
+    public DbSet<ArticleHighlight> ArticleHighlights => Set<ArticleHighlight>();
+
+    public DbSet<PodcastFeedToken> PodcastFeedTokens => Set<PodcastFeedToken>();
+
+    public DbSet<ReadingCollection> ReadingCollections => Set<ReadingCollection>();
+
+    public DbSet<ReadingCollectionMember> ReadingCollectionMembers => Set<ReadingCollectionMember>();
+
+    public DbSet<ReadingCollectionItem> ReadingCollectionItems => Set<ReadingCollectionItem>();
+
+    public DbSet<DirectMessageReaction> DirectMessageReactions => Set<DirectMessageReaction>();
+
     protected override void OnModelCreating(ModelBuilder builder)
     {
         base.OnModelCreating(builder);
@@ -288,6 +302,134 @@ public sealed class SignalDbContext(DbContextOptions<SignalDbContext> options)
             apiKey.HasOne(item => item.User)
                 .WithMany()
                 .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<UserMuteRule>(rule =>
+        {
+            rule.ToTable("UserMuteRules");
+            rule.HasKey(item => item.Id);
+            rule.Property(item => item.Id).HasMaxLength(48);
+            rule.Property(item => item.UserId).HasMaxLength(450).IsRequired();
+            rule.Property(item => item.Kind).HasMaxLength(24).IsRequired();
+            rule.Property(item => item.Pattern).HasMaxLength(160).IsRequired();
+            rule.Property(item => item.ScopeTopic).HasMaxLength(80).IsRequired();
+            rule.HasIndex(item => new { item.UserId, item.ExpiresAtUtc });
+            rule.HasOne(item => item.User)
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ArticleHighlight>(highlight =>
+        {
+            highlight.ToTable("ArticleHighlights");
+            highlight.HasKey(item => item.Id);
+            highlight.Property(item => item.Id).HasMaxLength(48);
+            highlight.Property(item => item.UserId).HasMaxLength(450).IsRequired();
+            highlight.Property(item => item.ArticleUrl).HasMaxLength(2048).IsRequired();
+            highlight.Property(item => item.ArticleTitle).HasMaxLength(500).IsRequired();
+            highlight.Property(item => item.ArticleSource).HasMaxLength(256).IsRequired();
+            highlight.Property(item => item.Quote).HasMaxLength(2000).IsRequired();
+            highlight.Property(item => item.Context).HasMaxLength(2400).IsRequired();
+            highlight.Property(item => item.Note).HasMaxLength(2000).IsRequired();
+            highlight.Property(item => item.Color).HasMaxLength(16).IsRequired();
+            highlight.HasIndex(item => new { item.UserId, item.ArticleUrl });
+            highlight.HasIndex(item => new { item.UserId, item.CreatedAtUtc });
+            highlight.HasOne(item => item.User)
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<PodcastFeedToken>(feed =>
+        {
+            feed.ToTable("PodcastFeedTokens");
+            feed.HasKey(item => item.Id);
+            feed.Property(item => item.Id).HasMaxLength(48);
+            feed.Property(item => item.UserId).HasMaxLength(450).IsRequired();
+            feed.Property(item => item.TokenHash).HasMaxLength(64).IsRequired();
+            feed.Property(item => item.TokenPrefix).HasMaxLength(16).IsRequired();
+            feed.Property(item => item.ProtectedToken).HasMaxLength(512).IsRequired();
+            feed.HasIndex(item => item.TokenHash).IsUnique();
+            feed.HasIndex(item => new { item.UserId, item.RevokedAtUtc });
+            feed.HasOne(item => item.User)
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ReadingCollection>(collection =>
+        {
+            collection.ToTable("ReadingCollections");
+            collection.HasKey(item => item.Id);
+            collection.Property(item => item.Id).HasMaxLength(48);
+            collection.Property(item => item.OwnerUserId).HasMaxLength(450).IsRequired();
+            collection.Property(item => item.Name).HasMaxLength(100).IsRequired();
+            collection.Property(item => item.Description).HasMaxLength(400).IsRequired();
+            collection.Property(item => item.Emoji).HasMaxLength(16).IsRequired();
+            collection.Property(item => item.ShareSlug).HasMaxLength(48);
+            collection.HasIndex(item => item.OwnerUserId);
+            collection.HasIndex(item => item.ShareSlug).IsUnique();
+            collection.HasOne(item => item.OwnerUser)
+                .WithMany()
+                .HasForeignKey(item => item.OwnerUserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ReadingCollectionMember>(member =>
+        {
+            member.ToTable("ReadingCollectionMembers");
+            member.HasKey(item => item.Id);
+            member.Property(item => item.CollectionId).HasMaxLength(48).IsRequired();
+            member.Property(item => item.UserId).HasMaxLength(450).IsRequired();
+            member.Property(item => item.Role).HasMaxLength(16).IsRequired();
+            member.Property(item => item.AddedByUserId).HasMaxLength(450).IsRequired();
+            member.HasIndex(item => new { item.CollectionId, item.UserId }).IsUnique();
+            member.HasIndex(item => item.UserId);
+            member.HasOne(item => item.Collection)
+                .WithMany()
+                .HasForeignKey(item => item.CollectionId)
+                .OnDelete(DeleteBehavior.Cascade);
+            member.HasOne(item => item.User)
+                .WithMany()
+                .HasForeignKey(item => item.UserId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ReadingCollectionItem>(item =>
+        {
+            item.ToTable("ReadingCollectionItems");
+            item.HasKey(entry => entry.Id);
+            item.Property(entry => entry.CollectionId).HasMaxLength(48).IsRequired();
+            item.Property(entry => entry.AddedByUserId).HasMaxLength(450).IsRequired();
+            item.Property(entry => entry.ArticleUrl).HasMaxLength(2048).IsRequired();
+            item.Property(entry => entry.ArticleTitle).HasMaxLength(500).IsRequired();
+            item.Property(entry => entry.ArticleSource).HasMaxLength(256).IsRequired();
+            item.Property(entry => entry.Summary).HasMaxLength(2000).IsRequired();
+            item.Property(entry => entry.ImageUrl).HasMaxLength(2048).IsRequired();
+            item.Property(entry => entry.Note).HasMaxLength(600).IsRequired();
+            item.HasIndex(entry => new { entry.CollectionId, entry.ArticleUrl }).IsUnique();
+            item.HasOne(entry => entry.Collection)
+                .WithMany()
+                .HasForeignKey(entry => entry.CollectionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<DirectMessageReaction>(reaction =>
+        {
+            reaction.ToTable("DirectMessageReactions");
+            reaction.HasKey(entry => entry.Id);
+            reaction.Property(entry => entry.UserId).HasMaxLength(450).IsRequired();
+            reaction.Property(entry => entry.Emoji).HasMaxLength(16).IsRequired();
+            reaction.HasIndex(entry => new { entry.MessageId, entry.UserId, entry.Emoji }).IsUnique();
+            reaction.HasOne(entry => entry.Message)
+                .WithMany()
+                .HasForeignKey(entry => entry.MessageId)
+                .OnDelete(DeleteBehavior.Cascade);
+            reaction.HasOne(entry => entry.User)
+                .WithMany()
+                .HasForeignKey(entry => entry.UserId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
 

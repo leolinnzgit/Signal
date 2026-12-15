@@ -1,0 +1,210 @@
+.article-user-highlight {
+  border-radius: 4px;
+  padding: 0.04em 0.14em;
+  cursor: pointer;
+  color: inherit;
+  transition: filter 0.14s ease;
+}
+
+.article-user-highlight:hover {
+  filter: brightness(0.95);
+}
+
+.article-user-highlight.color-yellow {
+  background: rgba(246, 211, 101, 0.48);
+  border-bottom: 2px solid #d9a41c;
+}
+
+.article-user-highlight.color-green {
+  background: rgba(132, 217, 160, 0.44);
+  border-bottom: 2px solid #2b9b56;
+}
+
+.article-user-highlight.color-blue {
+  background: rgba(132, 195, 246, 0.44);
+  border-bottom: 2px solid #2e7dc9;
+}
+
+.article-user-highlight.color-pink {
+  background: rgba(243, 154, 193, 0.44);
+  border-bottom: 2px solid #c94783;
+}
+
+[data-theme="dark"] .article-user-highlight.color-yellow {
+  background: rgba(246, 211, 101, 0.28);
+}
+
+[data-theme="dark"] .article-user-highlight.color-green {
+  background: rgba(132, 217, 160, 0.25);
+}
+
+[data-theme="dark"] .article-user-highlight.color-blue {
+  background: rgba(132, 195, 246, 0.26);
+}
+
+[data-theme="dark"] .article-user-highlight.color-pink {
+  background: rgba(243, 154, 193, 0.26);
+}
+
+.article-user-highlight-note-tag {
+  font-size: 0.72em;
+  margin-left: 0.22em;
+  vertical-align: super;
+  opacity: 0.85;
+}
+
+.word-lookup-highlight-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+  padding: 0 0.2rem;
+}
+
+.word-lookup-swatch {
+  width: 1.1rem;
+  height: 1.1rem;
+  border-radius: 999px;
+  border: 1.5px solid rgba(0, 0, 0, 0.25);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.word-lookup-swatch:hover {
+  transform: scale(1.18);
+}
+
+.word-lookup-note-editor {
+  padding: 0.7rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 260px;
+}
+
+.word-lookup-note-editor textarea {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.22));
+  background: transparent;
+  color: inherit;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.86rem;
+  resize: vertical;
+}
+
+.word-lookup-note-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.clipping-vault-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1260;
+  background: rgba(12, 14, 12, 0.58);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.clipping-vault-modal {
+  width: min(680px, 100%);
+  max-height: min(88vh, 780px);
+  display: flex;
+  flex-direction: column;
+  background: var(--surface, #fbf9f4);
+  color: var(--ink, #171815);
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.16));
+  border-radius: 18px;
+  padding: 1.25rem 1.35rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .clipping-vault-modal {
+  background: #1b1d19;
+  color: #f2efe8;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.clipping-vault-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  margin-bottom: 0.9rem;
+}
+
+.clipping-vault-search {
+  flex: 1 1 200px;
+  padding: 0.5rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.22));
+  background: transparent;
+  color: inherit;
+  font-size: 0.88rem;
+}
+
+.clipping-vault-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.clipping-vault-card {
+  padding: 0.85rem 0.95rem;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.14));
+  border-left-width: 4px;
+}
+
+.clipping-vault-card.color-yellow {
+  border-left-color: #d9a41c;
+}
+.clipping-vault-card.color-green {
+  border-left-color: #2b9b56;
+}
+.clipping-vault-card.color-blue {
+  border-left-color: #2e7dc9;
+}
+.clipping-vault-card.color-pink {
+  border-left-color: #c94783;
+}
+
+.clipping-vault-quote {
+  margin: 0 0 0.45rem;
+  font-size: 0.94rem;
+  line-height: 1.48;
+}
+
+.clipping-vault-note {
+  margin: 0.35rem 0 0.5rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 8px;
+  background: rgba(120, 118, 108, 0.1);
+  font-size: 0.84rem;
+}
+
+.clipping-vault-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.78rem;
+  opacity: 0.82;
+}
+
+.clipping-vault-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}

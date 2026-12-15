@@ -102,7 +102,24 @@ public sealed class TopicRefreshService(
 
             var outcomes = await FetchAsync(preferences, topics, cancellationToken);
             var refreshedAt = DateTime.UtcNow;
-            var selectedArticles = SelectArticles(outcomes, topics, preferences.StoryLimit);
+            var activeMuteRules = await LoadActiveMuteRulesAsync(userId, refreshedAt, cancellationToken);
+            var selectedArticles = SelectArticles(outcomes, topics, preferences.StoryLimit)
+                .Select(article =>
+                {
+                    if (activeMuteRules.Length == 0) return article;
+                    var filteredTopics = MuteRuleMatcher.FilterArticleTopics(
+                        article.Title,
+                        article.Summary,
+                        article.Source,
+                        article.Url,
+                        article.Topics,
+                        activeMuteRules,
+                        refreshedAt);
+                    return filteredTopics.Length == 0 ? null : article with { Topics = filteredTopics };
+                })
+                .Where(article => article is not null)
+                .Cast<TopicBriefingArticle>()
+                .ToArray();
             var (newlyAvailableTopicKeys, newArticles) = await StoreArticlesAsync(
                 userId,
                 selectedArticles,
@@ -727,6 +744,8 @@ public sealed class TopicRefreshService(
             .ToArrayAsync(cancellationToken);
         var currentTopics = topics.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var hasRssFeeds = DeserializeList(preferences.RssFeedsJson).Length > 0;
+        var nowUtc = DateTime.UtcNow;
+        var activeMuteRules = await LoadActiveMuteRulesAsync(userId, nowUtc, cancellationToken);
         var rawCandidates = stored
             .Select(item => new
             {
@@ -737,6 +756,25 @@ public sealed class TopicRefreshService(
             .Where(item => item.Topics.Length > 0 && item.Providers.Any(provider => ProviderEnabled(provider, preferences, hasRssFeeds)))
             .ToArray();
 
+        if (activeMuteRules.Length > 0)
+        {
+            rawCandidates = rawCandidates
+                .Select(entry => new
+                {
+                    entry.Item,
+                    Topics = MuteRuleMatcher.FilterArticleTopics(
+                        entry.Item.Title,
+                        entry.Item.Summary,
+                        entry.Item.Source,
+                        entry.Item.Url,
+                        entry.Topics,
+                        activeMuteRules,
+                        nowUtc),
+                    entry.Providers,
+                })
+                .Where(entry => entry.Topics.Length > 0)
+                .ToArray();
+        }
         var candidates = ArticleIdentity.GroupDuplicates(
                 rawCandidates,
                 candidate => candidate.Item.Title,
@@ -894,6 +932,24 @@ public sealed class TopicRefreshService(
                 candidate.MarketQuotes,
                 threadIds.GetValueOrDefault(candidate.Url)))
             .ToArray();
+    }
+
+    private async Task<UserMuteRule[]> LoadActiveMuteRulesAsync(
+        string userId,
+        DateTime nowUtc,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await database.UserMuteRules
+                .AsNoTracking()
+                .Where(item => item.UserId == userId && (item.ExpiresAtUtc == null || item.ExpiresAtUtc > nowUtc))
+                .ToArrayAsync(cancellationToken);
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            return [];
+        }
     }
 
     private async Task<TopicRefreshStatus[]> LoadStatesAsync(

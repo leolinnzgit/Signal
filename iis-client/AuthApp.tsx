@@ -7,6 +7,13 @@ import { pendingWatchHandoff } from "../app/listening-handoff";
 import { parseSignalArticleLink, signalArticlePath, type SignalArticleLink } from "../app/article-link";
 import NewsDashboard, { type ArticleHistoryPage, type ArticleStore, type FollowedArticle, type FriendShareStore, type NewsPreferences, type NewsSummary, type PreferencesStore, type PushNotificationStore, type PushSubscriptionPayload, type TopicBriefing, type TopicRefreshStore } from "../app/NewsDashboard";
 import OfflineListenLater from "./OfflineListenLater";
+import {
+  extractMessageUrls,
+  highlightSearchParts,
+  QUICK_REACTION_EMOJIS,
+  tokenizeMessageWithLinks,
+  type MessageReactionSummary,
+} from "../app/dm-enhancements";
 
 type SessionUser = {
   email: string;
@@ -112,7 +119,10 @@ type DirectMessage = {
   readAt: string | null;
   isMine: boolean;
   sharedArticle: { title: string; url: string; source: string } | null;
+  reactions?: MessageReactionSummary[];
 };
+
+type MessageSearchPage = { results: DirectMessage[]; totalMatches: number };
 
 type MessagePage = { messages: DirectMessage[]; hasMore: boolean };
 
@@ -989,6 +999,12 @@ function CommunityPanel({
   const [notice, setNotice] = useState("");
   const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
+  const [reactionPickerMessageId, setReactionPickerMessageId] = useState<number | null>(null);
+  const [chatSearchOpen, setChatSearchOpen] = useState(false);
+  const [chatSearchQuery, setChatSearchQuery] = useState("");
+  const [chatSearchResults, setChatSearchResults] = useState<DirectMessage[]>([]);
+  const [chatSearchTotal, setChatSearchTotal] = useState(0);
+  const [chatSearchBusy, setChatSearchBusy] = useState(false);
   const messageInput = useRef<HTMLTextAreaElement | null>(null);
   const messageThreadRef = useRef<HTMLDivElement | null>(null);
   const emojiPickerContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1008,6 +1024,10 @@ function CommunityPanel({
     isNearBottomRef.current = true;
     setShowJumpToLatest(false);
     setUnseenWhileScrolledUp(0);
+    setReactionPickerMessageId(null);
+    setChatSearchOpen(false);
+    setChatSearchQuery("");
+    setChatSearchResults([]);
     window.requestAnimationFrame(() => {
       if (messageThreadRef.current && isNearBottomRef.current) {
         messageThreadRef.current.scrollTop = messageThreadRef.current.scrollHeight;
@@ -1030,6 +1050,10 @@ function CommunityPanel({
     setConversationMinimized(false);
     setShowJumpToLatest(false);
     setUnseenWhileScrolledUp(0);
+    setReactionPickerMessageId(null);
+    setChatSearchOpen(false);
+    setChatSearchQuery("");
+    setChatSearchResults([]);
     setError("");
     isNearBottomRef.current = true;
     shouldScrollToBottomRef.current = true;
@@ -1247,6 +1271,82 @@ function CommunityPanel({
     } finally { setBusy(false); }
   }
 
+  useEffect(() => {
+    if (!chatSearchOpen || !selectedFriend) {
+      setChatSearchResults([]);
+      setChatSearchTotal(0);
+      return;
+    }
+    const q = chatSearchQuery.trim();
+    if (!q) {
+      setChatSearchResults([]);
+      setChatSearchTotal(0);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      setChatSearchBusy(true);
+      const params = new URLSearchParams({ friendUserId: selectedFriend.user.userId, q, limit: "30" });
+      getJson<MessageSearchPage>(`/api/social/messages/search?${params.toString()}`)
+        .then((res) => {
+          if (cancelled) return;
+          if (Array.isArray(res.results)) {
+            setChatSearchResults(res.results);
+            setChatSearchTotal(res.totalMatches ?? res.results.length);
+          } else {
+            const local = messages.filter(
+              (m) =>
+                m.body.toLowerCase().includes(q.toLowerCase()) ||
+                (m.sharedArticle?.title ?? "").toLowerCase().includes(q.toLowerCase()),
+            );
+            setChatSearchResults(local);
+            setChatSearchTotal(local.length);
+          }
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const local = messages.filter(
+            (m) =>
+              m.body.toLowerCase().includes(q.toLowerCase()) ||
+              (m.sharedArticle?.title ?? "").toLowerCase().includes(q.toLowerCase()),
+          );
+          setChatSearchResults(local);
+          setChatSearchTotal(local.length);
+        })
+        .finally(() => {
+          if (!cancelled) setChatSearchBusy(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [chatSearchOpen, chatSearchQuery, selectedFriend?.user.userId, messages]);
+
+  async function toggleMessageReaction(messageId: number, emoji: string) {
+    setReactionPickerMessageId(null);
+    try {
+      const res = await postJson<{ messageId: number; reactions: MessageReactionSummary[] }>(
+        `/api/social/messages/${messageId}/reactions`,
+        { emoji },
+      );
+      if (Array.isArray(res.reactions)) {
+        setMessages((curr) =>
+          curr.map((m) => (m.id === messageId ? { ...m, reactions: res.reactions } : m)),
+        );
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not update reaction.");
+    }
+  }
+
+  function importUrlIntoSignal(url: string, title?: string) {
+    setConversationMinimized(true);
+    window.dispatchEvent(
+      new CustomEvent("signal:open-import-link", { detail: { url, title: title ?? "" } }),
+    );
+  }
+
   async function submitMessage() {
     if (!selectedFriend || busy || !messageBody.trim()) return;
     setBusy(true); setError("");
@@ -1361,13 +1461,88 @@ function CommunityPanel({
           )}
           <div className="social-panel-controls">
             {selectedFriend && (
-              <button className="social-minimize" type="button" onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(true); }} aria-label="Minimize conversation" title="Minimize conversation">−</button>
+              <>
+                <button
+                  className="social-minimize"
+                  type="button"
+                  aria-pressed={chatSearchOpen}
+                  onClick={() => {
+                    setChatSearchOpen((v) => !v);
+                    setChatSearchQuery("");
+                  }}
+                  aria-label="Search conversation"
+                  title="Search messages"
+                >
+                  🔍
+                </button>
+                <button className="social-minimize" type="button" onClick={() => { setEmojiPickerOpen(false); setConversationMinimized(true); }} aria-label="Minimize conversation" title="Minimize conversation">−</button>
+              </>
             )}
             <button className="social-close" type="button" onClick={onClose} aria-label="Close friends and messages">×</button>
           </div>
         </header>
         {selectedFriend ? (
           <div className="conversation-view">
+            {chatSearchOpen && (
+              <div className="dm-search-bar" role="search" aria-label="Search conversation">
+                <div className="dm-search-input-row">
+                  <input
+                    type="search"
+                    value={chatSearchQuery}
+                    onChange={(e) => setChatSearchQuery(e.target.value)}
+                    placeholder={`Search conversation with ${selectedFriend.user.name}…`}
+                    aria-label="Search messages"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="dm-search-close"
+                    onClick={() => {
+                      setChatSearchOpen(false);
+                      setChatSearchQuery("");
+                    }}
+                  >
+                    Done
+                  </button>
+                </div>
+                {chatSearchQuery.trim().length > 0 && (
+                  <div className="dm-search-results">
+                    <small className="dm-search-count">
+                      {chatSearchBusy
+                        ? "Searching…"
+                        : `${chatSearchTotal} ${chatSearchTotal === 1 ? "match" : "matches"}`}
+                    </small>
+                    {chatSearchResults.length > 0 && (
+                      <ul className="dm-search-list">
+                        {chatSearchResults.map((hit) => (
+                          <li key={hit.id}>
+                            <div className="dm-search-hit-meta">
+                              <strong>{hit.isMine ? "You" : selectedFriend.user.name}</strong>
+                              <time dateTime={hit.createdAt}>{formatMessageFullDateTime(hit.createdAt)}</time>
+                            </div>
+                            <p>
+                              {highlightSearchParts(hit.body || hit.sharedArticle?.title || "", chatSearchQuery).map(
+                                (part, pIdx) =>
+                                  part.match ? <mark key={pIdx}>{part.text}</mark> : <Fragment key={pIdx}>{part.text}</Fragment>,
+                              )}
+                            </p>
+                            {hit.sharedArticle && (
+                              <button
+                                type="button"
+                                className="dm-import-inline-btn"
+                                onClick={() => importUrlIntoSignal(hit.sharedArticle!.url, hit.sharedArticle!.title)}
+                              >
+                                + Import to Signal
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {error && <p className="social-error" role="alert">{error}</p>}
             <div className="message-thread" ref={messageThreadRef} onScroll={handleThreadScroll}>
               {messagesHaveMore && messages.length > 0 && (
@@ -1411,7 +1586,45 @@ function CommunityPanel({
                           </span>
                         )}
                         <div className="message-bubble">
-                          {message.body && <p>{message.body}</p>}
+                          {message.body && (
+                            <p>
+                              {tokenizeMessageWithLinks(message.body).map((tok, tIdx) =>
+                                tok.type === "link" ? (
+                                  <a
+                                    key={tIdx}
+                                    href={tok.href}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="dm-inline-url"
+                                  >
+                                    {tok.value}
+                                  </a>
+                                ) : (
+                                  <Fragment key={tIdx}>{tok.value}</Fragment>
+                                ),
+                              )}
+                            </p>
+                          )}
+                          {extractMessageUrls(message.body, message.sharedArticle?.url).map((detected) => (
+                            <div key={detected.url} className="dm-inline-link-card">
+                              <div className="dm-inline-link-copy">
+                                <small>🔗 {detected.domain}</small>
+                                <span>{detected.displayPath}</span>
+                              </div>
+                              <div className="dm-inline-link-actions">
+                                <a href={detected.url} target="_blank" rel="noopener noreferrer">
+                                  Open ↗
+                                </a>
+                                <button
+                                  type="button"
+                                  className="dm-import-inline-btn"
+                                  onClick={() => importUrlIntoSignal(detected.url)}
+                                >
+                                  + Import
+                                </button>
+                              </div>
+                            </div>
+                          ))}
                           {message.sharedArticle && (
                             <a
                               className="message-shared-story"
@@ -1424,7 +1637,62 @@ function CommunityPanel({
                               <span>Open original <span aria-hidden="true">&#8599;</span></span>
                             </a>
                           )}
+                          {(message.reactions?.length ?? 0) > 0 && (
+                            <div className="dm-reactions-bar" role="group" aria-label="Message reactions">
+                              {message.reactions!.map((r) => (
+                                <button
+                                  key={r.emoji}
+                                  type="button"
+                                  className={`dm-reaction-pill${r.reactedByMe ? " mine" : ""}`}
+                                  aria-pressed={r.reactedByMe}
+                                  onClick={() => void toggleMessageReaction(message.id, r.emoji)}
+                                  title="Toggle reaction"
+                                >
+                                  <span>{r.emoji}</span>
+                                  {r.count > 1 && <small>{r.count}</small>}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {reactionPickerMessageId === message.id && (
+                            <div className="dm-reaction-picker" role="group" aria-label="Quick reactions">
+                              {QUICK_REACTION_EMOJIS.map((em) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={() => void toggleMessageReaction(message.id, em)}
+                                  aria-label={`React with ${em}`}
+                                >
+                                  {em}
+                                </button>
+                              ))}
+                            </div>
+                          )}
                           <div className="message-meta">
+                            {message.sharedArticle && (
+                              <button
+                                type="button"
+                                className="dm-meta-action"
+                                onClick={() =>
+                                  importUrlIntoSignal(message.sharedArticle!.url, message.sharedArticle!.title)
+                                }
+                                title="Import story into your Signal topics"
+                              >
+                                + Import
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="dm-meta-react-trigger"
+                              aria-label="Add reaction"
+                              aria-expanded={reactionPickerMessageId === message.id}
+                              onClick={() =>
+                                setReactionPickerMessageId((curr) => (curr === message.id ? null : message.id))
+                              }
+                              title="React to message"
+                            >
+                              ☺+
+                            </button>
                             <time dateTime={message.createdAt} title={formatMessageFullDateTime(message.createdAt)}>
                               {formatMessageClockTime(message.createdAt)}
                             </time>

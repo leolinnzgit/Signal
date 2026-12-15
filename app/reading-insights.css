@@ -1,0 +1,192 @@
+.insights-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1255;
+  background: rgba(12, 14, 12, 0.58);
+  backdrop-filter: blur(5px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.insights-modal {
+  width: min(760px, 100%);
+  max-height: min(88vh, 820px);
+  overflow-y: auto;
+  background: var(--surface, #fbf9f4);
+  color: var(--ink, #171815);
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.16));
+  border-radius: 18px;
+  padding: 1.3rem 1.4rem;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme="dark"] .insights-modal {
+  background: #1b1d19;
+  color: #f2efe8;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.insights-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.7rem;
+  margin-bottom: 1.1rem;
+}
+
+.insights-kpi-card {
+  padding: 0.75rem 0.85rem;
+  border-radius: 12px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.14));
+  background: rgba(120, 118, 108, 0.06);
+}
+
+.insights-kpi-card small {
+  display: block;
+  font-size: 0.74rem;
+  opacity: 0.72;
+  margin-bottom: 0.2rem;
+}
+
+.insights-kpi-card strong {
+  font-size: 1.25rem;
+}
+
+.insights-pacing-panel {
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.16));
+  margin-bottom: 1.1rem;
+}
+
+.insights-pacing-panel[data-status="over_pace"],
+.insights-pacing-panel[data-status="exhausted"] {
+  border-color: rgba(182, 70, 43, 0.45);
+  background: rgba(182, 70, 43, 0.08);
+}
+
+.insights-pacing-meter {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(120, 118, 108, 0.2);
+  overflow: hidden;
+  margin: 0.55rem 0;
+}
+
+.insights-pacing-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #2f7d57;
+}
+
+.insights-pacing-panel[data-status="over_pace"] .insights-pacing-meter > span,
+.insights-pacing-panel[data-status="exhausted"] .insights-pacing-meter > span {
+  background: #b6462b;
+}
+
+.insights-chart-box {
+  margin-bottom: 1.15rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 14px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.14));
+}
+
+.insights-chart-box h3,
+.insights-two-col h3,
+.insights-stale-section h3 {
+  margin: 0 0 0.6rem;
+  font-size: 0.94rem;
+}
+
+.insights-bars {
+  display: grid;
+  grid-template-columns: repeat(30, minmax(4px, 1fr));
+  align-items: end;
+  gap: 3px;
+  height: 86px;
+  padding-top: 0.4rem;
+}
+
+.insights-bar-col {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  gap: 1px;
+}
+
+.insights-bar-read {
+  background: #3569a4;
+  border-radius: 2px 2px 0 0;
+  min-height: 2px;
+}
+
+.insights-bar-audio {
+  background: #2f7d57;
+  border-radius: 2px;
+  min-height: 2px;
+}
+
+.insights-two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.9rem;
+  margin-bottom: 1.1rem;
+}
+
+.insights-rank-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.insights-rank-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.85rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 8px;
+  background: rgba(120, 118, 108, 0.08);
+}
+
+.insights-stale-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.insights-stale-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.38rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.18));
+  font-size: 0.82rem;
+}
+
+.listening-time-pacing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-top: 0.45rem;
+  font-size: 0.78rem;
+}
+
+.listening-time-insights-btn {
+  border: 1px solid var(--border, rgba(23, 24, 21, 0.22));
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 0.22rem 0.62rem;
+  font-size: 0.76rem;
+  cursor: pointer;
+  white-space: nowrap;
+}

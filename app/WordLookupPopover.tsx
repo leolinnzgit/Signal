@@ -4,6 +4,13 @@ import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 
 import { createPortal } from "react-dom";
 import { translationLanguages } from "./article-translation";
 import {
+  createHighlight,
+  HIGHLIGHT_COLORS,
+  type ArticleHighlightItem,
+  type HighlightColor,
+} from "./article-highlights";
+import "./article-highlights.css";
+import {
   computePopoverPosition,
   extractHighlightSelection,
   extractLookupSelection,
@@ -88,9 +95,21 @@ function getLanguageDisplayName(code: string): string {
 
 export default function WordLookupPopover({
   containerRef,
+  onHighlightSaved,
 }: {
   containerRef?: RefObject<HTMLElement | null>;
+  onHighlightSaved?: (highlight: ArticleHighlightItem) => void;
 }) {
+  const [articleMeta, setArticleMeta] = useState<{
+    url: string;
+    title: string;
+    source: string;
+    paragraphIndex: number | null;
+  } | null>(null);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteColor, setNoteColor] = useState<HighlightColor>("yellow");
+  const [savingHighlight, setSavingHighlight] = useState(false);
   const [state, setState] = useState<PopoverState>({ kind: "closed" });
   const stateRef = useRef<PopoverState>(state);
   stateRef.current = state;
@@ -140,6 +159,8 @@ export default function WordLookupPopover({
       copyTimerRef.current = null;
     }
     setCopied(false);
+    setNoteOpen(false);
+    setNoteDraft("");
     setState({ kind: "closed" });
   }, [abortInFlight, stopPronunciation]);
 
@@ -263,6 +284,23 @@ export default function WordLookupPopover({
 
     const dialogAncestor = anchorEl.closest("dialog[open]") as HTMLElement | null;
     const portalTarget = dialogAncestor ?? document.body;
+
+    const articleEl = anchorEl.closest("[data-highlight-article-url]") as HTMLElement | null;
+    const paragraphEl = anchorEl.closest("[data-paragraph-index]") as HTMLElement | null;
+    if (articleEl?.dataset.highlightArticleUrl) {
+      const rawIdx = paragraphEl?.dataset.paragraphIndex;
+      const parsedIdx = rawIdx !== undefined ? Number.parseInt(rawIdx, 10) : Number.NaN;
+      setArticleMeta({
+        url: articleEl.dataset.highlightArticleUrl,
+        title: articleEl.dataset.highlightArticleTitle || "",
+        source: articleEl.dataset.highlightArticleSource || "",
+        paragraphIndex: Number.isFinite(parsedIdx) ? parsedIdx : null,
+      });
+    } else {
+      setArticleMeta(null);
+    }
+    setNoteOpen(false);
+    setNoteDraft("");
 
     const current = stateRef.current;
     if (
@@ -722,6 +760,54 @@ export default function WordLookupPopover({
               </button>
             </>
           )}
+          {articleMeta && (
+            <>
+              <span className="word-lookup-pill-sep" aria-hidden="true" />
+              <span className="word-lookup-highlight-bar" role="group" aria-label="Save highlight">
+                {HIGHLIGHT_COLORS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="word-lookup-swatch"
+                    style={{ background: c.swatch }}
+                    disabled={savingHighlight}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (!articleMeta || savingHighlight) return;
+                      setSavingHighlight(true);
+                      void createHighlight({
+                        articleUrl: articleMeta.url,
+                        articleTitle: articleMeta.title,
+                        articleSource: articleMeta.source,
+                        quote: state.word,
+                        context: state.context,
+                        color: c.id,
+                        paragraphIndex: articleMeta.paragraphIndex,
+                      })
+                        .then((saved) => {
+                          onHighlightSaved?.(saved);
+                          window.getSelection()?.removeAllRanges();
+                          dismiss();
+                        })
+                        .catch(() => {})
+                        .finally(() => setSavingHighlight(false));
+                    }}
+                    aria-label={`Highlight ${c.label}`}
+                    title={`Highlight (${c.label})`}
+                  />
+                ))}
+                <button
+                  type="button"
+                  className="word-lookup-pill-btn"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => setNoteOpen((v) => !v)}
+                  title="Highlight with private margin note"
+                >
+                  + Note
+                </button>
+              </span>
+            </>
+          )}
           <button
             type="button"
             className="word-lookup-pill-close"
@@ -1023,6 +1109,63 @@ export default function WordLookupPopover({
             )}
           </div>
         </section>
+      )}
+      {state.kind === "pill" && noteOpen && articleMeta && (
+        <div className="word-lookup-card word-lookup-note-editor" role="region" aria-label="Save highlight note">
+          <textarea
+            rows={2}
+            value={noteDraft}
+            onChange={(e) => setNoteDraft(e.target.value)}
+            placeholder="Write a private margin note…"
+            maxLength={2000}
+            autoFocus
+          />
+          <div className="word-lookup-note-actions">
+            <span className="word-lookup-highlight-bar">
+              {HIGHLIGHT_COLORS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className="word-lookup-swatch"
+                  style={{
+                    background: c.swatch,
+                    outline: noteColor === c.id ? "2px solid currentColor" : "none",
+                  }}
+                  onClick={() => setNoteColor(c.id)}
+                  aria-label={c.label}
+                />
+              ))}
+            </span>
+            <button
+              type="button"
+              className="word-lookup-pill-btn primary"
+              disabled={savingHighlight}
+              onClick={() => {
+                if (!articleMeta || savingHighlight) return;
+                setSavingHighlight(true);
+                void createHighlight({
+                  articleUrl: articleMeta.url,
+                  articleTitle: articleMeta.title,
+                  articleSource: articleMeta.source,
+                  quote: state.word,
+                  context: state.context,
+                  note: noteDraft.trim(),
+                  color: noteColor,
+                  paragraphIndex: articleMeta.paragraphIndex,
+                })
+                  .then((saved) => {
+                    onHighlightSaved?.(saved);
+                    window.getSelection()?.removeAllRanges();
+                    dismiss();
+                  })
+                  .catch(() => {})
+                  .finally(() => setSavingHighlight(false));
+              }}
+            >
+              {savingHighlight ? "Saving…" : "Save note"}
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

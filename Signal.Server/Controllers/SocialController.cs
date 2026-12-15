@@ -26,6 +26,10 @@ public sealed class SocialController(
     private const int DefaultMessagePageSize = 50;
     private const int MaximumMessagePageSize = 100;
     private static readonly TimeSpan OnlineWindow = TimeSpan.FromSeconds(150);
+    private static readonly HashSet<string> AllowedReactionEmojis = new(StringComparer.Ordinal)
+    {
+        "👍", "👎", "❤️", "😂", "😮", "😢", "😡", "🔥", "👏", "🙌", "🎉", "💯", "✨", "✅", "👀", "🤔", "🚀", "📰",
+    };
 
     [HttpGet]
     public async Task<IActionResult> Get(CancellationToken cancellationToken)
@@ -190,9 +194,116 @@ public sealed class SocialController(
             .ToArrayAsync(cancellationToken);
         var hasMore = page.Length > pageSize;
         var messages = page.Take(pageSize).Reverse().ToArray();
+        var reactionsByMessage = await LoadReactionsMapAsync(
+            messages.Select(m => m.Id).ToArray(),
+            userId,
+            cancellationToken);
         return Ok(new MessagePageResponse(
-            messages.Select(message => ToMessageResponse(message, userId)).ToArray(),
+            messages.Select(message => ToMessageResponse(
+                message,
+                userId,
+                reactionsByMessage.GetValueOrDefault(message.Id) ?? [])).ToArray(),
             hasMore));
+    }
+
+    [HttpGet("messages/search")]
+    public async Task<IActionResult> SearchMessages(
+        [FromQuery, Required] string friendUserId,
+        [FromQuery, Required] string q,
+        [FromQuery] int limit = 30,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = userManager.GetUserId(User);
+        if (userId is null) return Unauthorized();
+        var friendId = friendUserId.Trim();
+        if (!await AreFriendsAsync(userId, friendId, cancellationToken))
+            return Forbid();
+
+        var needle = (q ?? "").Trim();
+        if (needle.Length == 0)
+            return Ok(new MessageSearchResponse([], 0));
+
+        var allMessages = await database.DirectMessages
+            .AsNoTracking()
+            .Where(message =>
+                (message.SenderUserId == userId && message.RecipientUserId == friendId)
+                || (message.SenderUserId == friendId && message.RecipientUserId == userId))
+            .OrderByDescending(message => message.Id)
+            .Take(2000)
+            .ToArrayAsync(cancellationToken);
+
+        var matched = allMessages
+            .Where(m =>
+                m.Body.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                m.SharedArticleTitle.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                m.SharedArticleSource.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                m.SharedArticleUrl.Contains(needle, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        var selected = matched.Take(Math.Clamp(limit, 1, 100)).ToArray();
+        var reactionsByMessage = await LoadReactionsMapAsync(
+            selected.Select(m => m.Id).ToArray(),
+            userId,
+            cancellationToken);
+
+        return Ok(new MessageSearchResponse(
+            selected.Select(m => ToMessageResponse(
+                m,
+                userId,
+                reactionsByMessage.GetValueOrDefault(m.Id) ?? [])).ToArray(),
+            matched.Length));
+    }
+
+    [HttpPost("messages/{messageId:long}/reactions")]
+    public async Task<IActionResult> ToggleReaction(
+        long messageId,
+        [FromBody] ToggleReactionRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var userId = userManager.GetUserId(User);
+        if (userId is null) return Unauthorized();
+
+        var emoji = (request?.Emoji ?? "").Trim();
+        if (!AllowedReactionEmojis.Contains(emoji))
+            return BadRequest(new { error = "Choose a supported reaction emoji." });
+
+        var message = await database.DirectMessages
+            .AsNoTracking()
+            .SingleOrDefaultAsync(m => m.Id == messageId, cancellationToken);
+        if (message is null) return NotFound(new { error = "That message was not found." });
+
+        if (message.SenderUserId != userId && message.RecipientUserId != userId)
+            return Forbid();
+
+        var otherUserId = message.SenderUserId == userId ? message.RecipientUserId : message.SenderUserId;
+        if (!await AreFriendsAsync(userId, otherUserId, cancellationToken))
+            return Forbid();
+
+        var existing = await database.DirectMessageReactions
+            .SingleOrDefaultAsync(
+                r => r.MessageId == messageId && r.UserId == userId && r.Emoji == emoji,
+                cancellationToken);
+
+        if (existing is not null)
+        {
+            database.DirectMessageReactions.Remove(existing);
+        }
+        else
+        {
+            database.DirectMessageReactions.Add(new DirectMessageReaction
+            {
+                MessageId = messageId,
+                UserId = userId,
+                Emoji = emoji,
+                CreatedAtUtc = DateTime.UtcNow,
+            });
+        }
+        await database.SaveChangesAsync(cancellationToken);
+
+        var map = await LoadReactionsMapAsync([messageId], userId, cancellationToken);
+        return Ok(new ToggleReactionResponse(
+            messageId,
+            map.GetValueOrDefault(messageId) ?? []));
     }
 
     [HttpPost("messages")]
@@ -469,7 +580,41 @@ public sealed class SocialController(
             """, cancellationToken);
     }
 
-    private static DirectMessageResponse ToMessageResponse(DirectMessage message, string currentUserId) => new(
+    private async Task<Dictionary<long, MessageReactionSummaryResponse[]>> LoadReactionsMapAsync(
+        long[] messageIds,
+        string currentUserId,
+        CancellationToken cancellationToken)
+    {
+        if (messageIds.Length == 0) return [];
+        try
+        {
+            var rows = await database.DirectMessageReactions
+                .AsNoTracking()
+                .Where(r => messageIds.Contains(r.MessageId))
+                .OrderBy(r => r.CreatedAtUtc)
+                .ToArrayAsync(cancellationToken);
+
+            return rows
+                .GroupBy(r => r.MessageId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.GroupBy(r => r.Emoji, StringComparer.Ordinal)
+                        .Select(eg => new MessageReactionSummaryResponse(
+                            eg.Key,
+                            eg.Count(),
+                            eg.Any(r => r.UserId == currentUserId)))
+                        .ToArray());
+        }
+        catch (Microsoft.Data.Sqlite.SqliteException)
+        {
+            return [];
+        }
+    }
+
+    private static DirectMessageResponse ToMessageResponse(
+        DirectMessage message,
+        string currentUserId,
+        MessageReactionSummaryResponse[]? reactions = null) => new(
         message.Id,
         message.Body,
         AsUtc(message.CreatedAtUtc),
@@ -480,7 +625,8 @@ public sealed class SocialController(
             : new SharedStoryResponse(
                 message.SharedArticleTitle,
                 message.SharedArticleUrl,
-                message.SharedArticleSource));
+                message.SharedArticleSource),
+        reactions ?? []);
 
     private static DateTime AsUtc(DateTime value) => value.Kind switch
     {
@@ -538,7 +684,23 @@ public sealed record DirectMessageResponse(
     DateTime CreatedAt,
     DateTime? ReadAt,
     bool IsMine,
-    SharedStoryResponse? SharedArticle);
+    SharedStoryResponse? SharedArticle,
+    MessageReactionSummaryResponse[]? Reactions = null);
+
+public sealed record MessageReactionSummaryResponse(
+    string Emoji,
+    int Count,
+    bool ReactedByMe);
+
+public sealed record ToggleReactionRequest(string? Emoji);
+
+public sealed record ToggleReactionResponse(
+    long MessageId,
+    MessageReactionSummaryResponse[] Reactions);
+
+public sealed record MessageSearchResponse(
+    DirectMessageResponse[] Results,
+    int TotalMatches);
 
 public sealed record SharedStoryResponse(string Title, string Url, string Source);
 
